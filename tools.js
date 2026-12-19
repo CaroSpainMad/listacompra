@@ -22,6 +22,7 @@ window.Tools = (() => {
   const TESS_JS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
   const TESS_LANG = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/spa/4.0.0_best_int';
   let photoMode = 'list';
+  let presetTarget = null;
 
   function loadScript(src) {
     return new Promise((res, rej) => {
@@ -89,7 +90,9 @@ window.Tools = (() => {
     return out;
   }
 
-  function photo() {
+  function photo(opts = {}) {
+    if (opts && opts.mode) photoMode = opts.mode;
+    presetTarget = (opts && opts.target) || null;
     const seg = (id, label) => `<button type="button" data-mode="${id}" class="${photoMode === id ? 'on' : ''}">${label}</button>`;
     App.openSheet('Foto de lista o ticket', `
       <p class="hint">Haz una foto o elige una imagen. Funciona bien con texto <b>impreso</b> (listas, tickets, recetas) y regular con letra a mano.</p>
@@ -140,7 +143,7 @@ window.Tools = (() => {
         if (st) st.textContent = 'No he podido leer productos. Prueba con más luz, de frente y sin sombras, o escribe la lista.';
         return;
       }
-      if (ticket) App.ticket(lines);
+      if (ticket) App.ticket(lines, presetTarget);
       else App.review(lines, {
         title: 'Productos leídos',
         note: 'Revisa cada línea: corrige el texto si el OCR se ha equivocado y desmarca lo que no sea un producto.'

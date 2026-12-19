@@ -9,7 +9,7 @@ App web instalable para la lista de la compra. Funciona sin conexión y guarda l
 - Lista inicial de 45 productos que se carga la primera vez que se abre la app (se puede volver a añadir desde Ajustes; editable en `SEED_LIST`, en `data.js`).
 - Clasificación automática por secciones del supermercado (editable; la app recuerda tus correcciones).
 - Alta por foto con OCR (listas impresas), por código de barras, por voz y pegando texto. Todo pasa por una pantalla de revisión antes de entrar en la lista.
-- Foto de ticket (OCR) para tres cosas, a elegir: actualizar precios, guardar artículos nuevos en habituales y comprobar que has comprado todo lo de la lista (marca lo comprado, señala lo que falta y los extras fuera de lista).
+- Foto de ticket (OCR) para tres cosas, a elegir: actualizar precios, guardar artículos nuevos en habituales y comprobar que has comprado todo (marca lo comprado, señala lo que falta y los extras fuera de lista). Se puede comparar con la lista abierta, con otra lista guardada o con una compra ya terminada (atajo «🧾 Ticket» en Compras anteriores).
 - Precios por producto con historial, total estimado y total del carro.
 - Atajos para buscar el precio en la web (Google Shopping, Mercadona, Carrefour, Dia, Alcampo, Ahorramás, Eroski, Lidl).
 - Habituales, compras anteriores (con "Repetir"), compartir lista como texto, copia de seguridad en JSON.
