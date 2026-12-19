@@ -562,6 +562,7 @@
   const NOISE = /\b(total|subtotal|iva|cambio|entregado|tarjeta|efectivo|nif|cif|ticket|factura|supermercado|gracias|visa|importe|descuento|dto)\b/i;
   const DOT = { ok: '🟢', maybe: '🟠', none: '🔴', skip: '⚪' };
   const round2 = n => Math.round(n * 100) / 100;
+  const PACK_RE = /\b(huevos?|docenas?|packs?|bandejas?|cajas?|estuches?|mallas?|garrafas?)\b/i;
 
   function knownProducts(pool) {
     const m = new Map();
@@ -609,8 +610,14 @@
       if (!r.incTouched) r.inc = r.conf0 === 'ok' || r.conf0 === 'maybe';
     }
     function lineCalc(r) {                         // «2 yogur 1,10» → 0,55 €/ud · «0,512 kg manzanas 1,53» → 2,99 €/kg
-      const p = parseEntry(r.text), qty = p.qty > 0 ? p.qty : 1, unit = p.unit || '';
-      return { qty, unit, pu: r.price == null ? null : round2(r.price / qty) };
+      const p = parseEntry(r.text), unit = p.unit || '';
+      const parsed = p.qty > 0 ? p.qty : 1;
+      const hh = r.assign && r.assign !== 'new' && r.assign !== 'skip' ? state.history[r.assign] : null;
+      // «12 huevos», «1 docena», packs…: el número es el contenido del pack, no las unidades compradas → no se divide
+      const pack = !unit && parsed > 1 && ((PACK_RE.test(p.name) && parsed >= 6) || (hh && hh.noSplit));
+      const auto = pack ? 1 : parsed;
+      const qty = r.qty > 0 ? r.qty : auto;
+      return { qty, unit, parsed, pack: pack && !(r.qty > 0), pu: r.price == null ? null : round2(r.price / qty) };
     }
     function evalRow(r) {
       if (r.assign === 'skip') return { conf: 'skip', why: r.userSet ? 'No es un producto: se ignora' : r.why0 };
@@ -629,7 +636,7 @@
     function calcHTML(r, ev) {
       if (ev.conf === 'skip' || r.price == null) return '';
       const lc = lineCalc(r), u = UNIT_LABEL[lc.unit];
-      return `<div class="rv-calc">💶 Se guarda: <b>${eur(lc.pu)}/${u}</b>${lc.qty !== 1 ? ` (${eur(r.price)} ÷ ${String(lc.qty).replace('.', ',')} ${lc.unit ? u : 'uds'})` : ''}</div>`;
+      return `<div class="rv-calc">💶 Se guarda: <b>${eur(lc.pu)}/${u}</b>${lc.qty !== 1 ? ` (${eur(r.price)} ÷ ${String(lc.qty).replace('.', ',')} ${lc.unit ? u : 'uds'})` : ''}${lc.pack ? ` · 📦 pack de ${String(lc.parsed).replace('.', ',')}: precio del pack, sin dividir` : ''}</div>`;
     }
     const rowHTML = (r, i) => {
       const ev = evalRow(r), opts = [...(r.cands || [])];
@@ -640,7 +647,8 @@
         <div class="rv-top"><input type="checkbox" class="rv-inc" ${r.inc && ev.conf !== 'skip' ? 'checked' : ''} ${ev.conf === 'skip' ? 'disabled' : ''} aria-label="Actualizar habituales con esta línea">
           <span class="dot" title="${ev.conf}">${DOT[ev.conf]}</span><input type="text" class="rv-text" value="${esc(r.text)}" aria-label="Línea del ticket"></div>
         <div class="rv-why">${esc(ev.why)}</div>${calcHTML(r, ev)}
-        <div class="rv-bot"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
+        <div class="rv-bot t3"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
+          <input type="number" class="rv-qty" step="any" min="0" inputmode="decimal" placeholder="uds" value="${r.qty ?? ''}" aria-label="Unidades o kilos comprados (vacío = automático)" title="Unidades o kilos comprados">
           <input type="number" class="rv-price" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio de la línea"></div>
         ${r.assign === 'new' ? `<div class="rv-bot" style="grid-template-columns:1fr"><select class="rv-cat" aria-label="Sección">${catOptions(r.cat)}</select></div>` : ''}</div>`;
     };
@@ -673,6 +681,7 @@
       if (t.classList.contains('rv-inc')) { r.inc = t.checked; r.incTouched = true; }
       else if (t.classList.contains('rv-text')) { r.text = t.value; if (!r.userSet) rematch(r); }
       else if (t.classList.contains('rv-assign')) { r.assign = t.value; r.userSet = true; if (!r.incTouched) r.inc = t.value !== 'skip'; }
+      else if (t.classList.contains('rv-qty')) { r.qty = t.value !== '' && parseFloat(t.value) > 0 ? parseFloat(t.value) : null; }
       else if (t.classList.contains('rv-price')) { r.price = t.value !== '' && !isNaN(t.value) ? round2(parseFloat(t.value)) : null; }
       else if (t.classList.contains('rv-cat')) { r.cat = t.value; }
       paint();
@@ -695,6 +704,7 @@
         }
         h.last = Date.now();
         const it = c && pool.find(i => normKey(i.name) === c.key), lc = lineCalc(r);
+        if (!lc.unit && r.qty > 0) { if (r.qty === 1 && lc.parsed > 1) h.noSplit = true; else if (r.qty > 1) delete h.noSplit; }
         if (lc.pu != null) { recordPrice(h, lc.pu, lc.unit); h.unit = lc.unit; priced++; if (it && (it.unit || '') === lc.unit) it.price = lc.pu; }
       });
       save(); render();

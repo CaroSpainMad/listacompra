@@ -172,6 +172,7 @@ details.prices summary { cursor: pointer; font-weight: 600; }
 .rv-top input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
 .rv-top input[type=text] { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
 .rv-bot { display: grid; grid-template-columns: 1fr 96px; gap: 8px; margin-top: 6px; }
+.rv-bot.t3 { grid-template-columns: 1fr 62px 90px; }
 .rv-bot select, .rv-bot input { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); min-width: 0; }
 .tag { font-size: .72rem; color: var(--warn); margin-left: 30px; }
 
@@ -225,3 +226,4 @@ details.prices summary { cursor: pointer; font-weight: 600; }
 .rv.s-none .rv-why { color: var(--danger); }
 
 .rv-calc { font-size: .8rem; margin: 3px 0 0 2px; color: var(--ink); }
+
