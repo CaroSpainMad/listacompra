@@ -559,7 +559,7 @@
   }
 
   /* ---------- Ticket · paso 1: revisar con semáforo y actualizar habituales ---------- */
-  const NOISE = /\b(total|subtotal|iva|cambio|entregado|tarjeta|efectivo|nif|cif|ticket|factura|supermercado|gracias|visa|importe|descuento|dto)\b/i;
+  const NOISE = /^\W*(sub)?total\b|\b(iva|cambio|entregado|tarjeta|efectivo|nif|cif|ticket|factura|supermercado|gracias|visa|importe|descuento|dto)\b/i;
   const DOT = { ok: '🟢', maybe: '🟠', none: '🔴', skip: '⚪' };
   const round2 = n => Math.round(n * 100) / 100;
   const PACK_RE = /\b(huevos?|docenas?|packs?|bandejas?|cajas?|estuches?|mallas?|garrafas?)\b/i;
@@ -572,18 +572,21 @@
   }
   /* Busca a qué producto tuyo corresponde una línea del ticket y con cuánta seguridad */
   function matchLine(name, known) {
-    const lt = toks(name).length || 1, arr = [];
+    const ltk = toks(name), lt = ltk.length || 1, arr = [];
+    const lv = ltk.map(t => new Set(variants(t)));
+    // posición de la primera palabra del producto dentro de la línea: «ANCHOAS ACEITE DE OLIVA» es anchoas (pos 0), no aceite (pos 1)
+    const posOf = c => { let p = 99; toks(c.name).forEach(t => { const vs = [...variants(t)]; lv.forEach((s, j) => { if (j < p && vs.some(v => s.has(v))) p = j; }); }); return p; };
     known.forEach(c => {
       const cov = matchScore(c.name, name);
-      if (cov > 0) { const n = toks(c.name).length; arr.push({ c, cov, n, lcov: cov * n / lt }); }
+      if (cov > 0) { const n = toks(c.name).length; arr.push({ c, cov, n, lcov: cov * n / lt, pos: posOf(c) }); }
     });
-    arr.sort((a, b) => b.cov - a.cov || b.n - a.n || b.lcov - a.lcov);
+    arr.sort((a, b) => b.cov - a.cov || b.n - a.n || a.pos - b.pos || b.lcov - a.lcov);
     const cands = arr.slice(0, 8).map(x => x.c);
     const exact = known.get(normKey(name));
     if (exact) { if (!cands.includes(exact)) cands.unshift(exact); return { key: exact.key, conf: 'ok', why: 'Ya está en tus productos', cands }; }
     const b = arr[0], s = arr[1];
     if (!b || b.cov < 0.6) return { key: null, conf: 'none', why: 'No lo reconozco: ¿es un artículo nuevo?', cands };
-    const tie = s && s.cov === b.cov && s.n === b.n;
+    const tie = s && s.cov === b.cov && s.n === b.n && s.pos === b.pos;
     if (b.cov === 1 && b.lcov >= 0.4 && !tie) return { key: b.c.key, conf: 'ok', why: `Coincide con «${b.c.name}»`, cands };
     return { key: b.c.key, conf: 'maybe', cands,
       why: tie ? 'Hay varios parecidos: elige el correcto' : b.cov < 1 ? `Solo coincide en parte con «${b.c.name}»` : `Puede ser «${b.c.name}», pero el ticket dice más cosas` };

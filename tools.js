@@ -70,7 +70,8 @@ window.Tools = (() => {
     } finally { try { await worker.terminate(); } catch (_) { } }
   }
 
-  const NOISE = /(total|subtotal|iva|i\.v\.a|tarjeta|entrega|cambio|efectivo|ticket|factura|n\.?i\.?f|c\.?i\.?f|tel[eé]fono|tel\b|www\.|\.com|\.es\b|gracias|fecha|hora|cajer|operaci[oó]n|base imponible|descuento|ahorro|puntos|visa|mastercard|autoriz|terminal|importe|unidades|art[ií]culos|c[oó]digo|barcode|devoluci)/i;
+  // Líneas que NO son productos. Con palabras completas: «OLIVA» no es «IVA», «Activa» no es «IVA»
+  const NOISE = /(^\W*(sub)?total\b|\btotal\s*(a pagar|compra|venta|€|eur)|\b(i\.?v\.?a|base imponible|tarjeta|entregado|su cambio|cambio|efectivo|ticket|factura|n\.?i\.?f|c\.?i\.?f|tel[eé]fono|tel|fecha|hora|cajer[oa]|operaci[oó]n|descuentos?|ahorro|puntos|visa|mastercard|autoriz\w*|terminal|importe|unidades|art[ií]culos|c[oó]digo|devoluci[oó]n|gracias)\b|www\.|\.com\b|\.es\b)/i;
 
   function linesFromOCR(text, ticket) {
     const out = [];
