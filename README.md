@@ -5,6 +5,7 @@ App web instalable para la lista de la compra. Funciona sin conexión y guarda l
 ## Qué hace
 
 - Alta manual con cantidades y unidades ("2 kg manzanas", "1,5 l leche", "leche x2", "pan 1,20 €").
+- Varias listas con nombre (compra semanal, Navidad…): crear, abrir, renombrar (también la inicial) y borrar. Toca el título de la pantalla principal. Los habituales y los precios son comunes a todas.
 - Lista inicial de 45 productos que se carga la primera vez que se abre la app (se puede volver a añadir desde Ajustes; editable en `SEED_LIST`, en `data.js`).
 - Clasificación automática por secciones del supermercado (editable; la app recuerda tus correcciones).
 - Alta por foto con OCR (listas impresas), por código de barras, por voz y pegando texto. Todo pasa por una pantalla de revisión antes de entrar en la lista.

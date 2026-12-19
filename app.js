@@ -18,24 +18,29 @@
   /* ------------------------------ Estado ------------------------------ */
   function freshState() {
     return {
-      v: 1, items: [], history: {}, barcodes: {}, purchases: [],
+      v: 2, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [],
       catOrder: CATS.map(c => c.id), collapsed: {}, doneOpen: true,
       settings: { theme: 'auto', keepAwake: false, stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
     };
   }
+  const normItems = arr => (Array.isArray(arr) ? arr : []).filter(i => i && i.name).map(i => ({
+    id: i.id || uid(), name: String(i.name),
+    qty: Number(i.qty) > 0 ? Number(i.qty) : 1,
+    unit: UNITS.includes(i.unit) ? i.unit : '',
+    price: i.price != null && i.price !== '' && !isNaN(i.price) ? Number(i.price) : null,
+    cat: CAT_BY_ID[i.cat] ? i.cat : 'otros', note: i.note || '', done: !!i.done, t: i.t || Date.now()
+  }));
   function normalizeState(s) {
     const d = freshState();
     if (!s || typeof s !== 'object') return d;
     const out = { ...d, ...s };
     out.settings = { ...d.settings, ...(s.settings || {}) };
     if (!Array.isArray(out.settings.stores)) out.settings.stores = d.settings.stores;
-    out.items = (Array.isArray(s.items) ? s.items : []).filter(i => i && i.name).map(i => ({
-      id: i.id || uid(), name: String(i.name),
-      qty: Number(i.qty) > 0 ? Number(i.qty) : 1,
-      unit: UNITS.includes(i.unit) ? i.unit : '',
-      price: i.price != null && i.price !== '' && !isNaN(i.price) ? Number(i.price) : null,
-      cat: CAT_BY_ID[i.cat] ? i.cat : 'otros', note: i.note || '', done: !!i.done, t: i.t || Date.now()
-    }));
+    let lists = (Array.isArray(s.lists) ? s.lists : []).filter(l => l && l.id).map(l => ({
+      id: String(l.id), name: String(l.name || 'Lista').trim().slice(0, 40) || 'Lista', items: normItems(l.items) }));
+    if (!lists.length) lists = [{ id: uid(), name: 'Mi lista', items: normItems(s.items) }];   // datos de la versión de una sola lista
+    const active = lists.find(l => l.id === s.activeId) || lists[0];
+    out.lists = lists; out.activeId = active.id; out.items = active.items;
     out.history = s.history && typeof s.history === 'object' ? s.history : {};
     out.barcodes = s.barcodes && typeof s.barcodes === 'object' ? s.barcodes : {};
     out.purchases = Array.isArray(s.purchases) ? s.purchases : [];
@@ -47,7 +52,10 @@
   const firstRun = (() => { try { return localStorage.getItem(KEY) === null; } catch (_) { return false; } })();
   let state = (() => { try { return normalizeState(JSON.parse(localStorage.getItem(KEY))); } catch (_) { return freshState(); } })();
   let saveTimer;
-  const saveNow = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) { /* almacenamiento bloqueado o lleno */ } };
+  /* state.items es siempre la lista abierta; al guardar se copia dentro de su lista */
+  function syncActive() { const l = state.lists.find(x => x.id === state.activeId); if (l) l.items = state.items; }
+  function serialize() { syncActive(); const { items, ...rest } = state; return rest; }
+  const saveNow = () => { try { localStorage.setItem(KEY, JSON.stringify(serialize())); } catch (_) { /* almacenamiento bloqueado o lleno */ } };
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 120); };
   addEventListener('pagehide', saveNow);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
@@ -65,7 +73,7 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, ms);
   }
   function undoable(msg, fn) {
-    const snap = JSON.stringify(state);
+    const snap = JSON.stringify(serialize());
     fn(); save(); render();
     toast(msg, 'Deshacer', () => { state = normalizeState(JSON.parse(snap)); save(); render(); }, 6000);
   }
@@ -193,6 +201,7 @@
   }
 
   /* ------------------------------ Render de la lista ------------------------------ */
+  const activeList = () => state.lists.find(l => l.id === state.activeId) || state.lists[0];
   const lineTotal = it => (it.price != null ? it.price * it.qty : null);
   function metaText(it) {
     const parts = [];
@@ -223,6 +232,7 @@
     let sum = `<b>${pend.length}</b> por comprar · <b>${done.length}</b> en el carro`;
     if (total > 0) sum += ` · Estimado <b>${eur(total)}</b>${noPrice ? ` <span title="Productos sin precio">(${noPrice} sin precio)</span>` : ''}`;
     if (done.length && carro > 0) sum += ` · Carro ${eur(carro)}`;
+    $('#listName').textContent = activeList().name;
     $('#summary').innerHTML = state.items.length ? sum : 'Lista vacía';
     $('#fill').style.width = state.items.length ? (100 * done.length / state.items.length) + '%' : '0%';
 
@@ -282,7 +292,7 @@
     $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
   }
   function renderPurchases() {
-    const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
+    const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${p.list ? esc(p.list) + ' · ' : ''}${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
       <button class="pill-btn" data-act="repeat" data-id="${p.id}">Repetir</button></div>`).join('');
     $('#purchases').innerHTML = `<div class="card"><h3>🧾 Compras anteriores</h3>${rows || '<p>Cuando termines una compra (botón “Terminar compra”) quedará guardada aquí, con su total, para repetirla otro día.</p>'}</div>`;
   }
@@ -310,7 +320,7 @@
         <label class="switch"><input type="checkbox" id="set-awake" ${s.keepAwake ? 'checked' : ''}> Mantener la pantalla encendida (modo súper)</label></div>
       <div class="card"><h3>🔎 Tiendas para buscar precios</h3><p>Aparecen como atajos al editar un producto.</p>${stores}</div>
       <div class="card"><h3>🧭 Orden de secciones</h3><p>Ordénalas como recorres tu supermercado.</p>${cats}</div>
-      <div class="card"><h3>📝 Lista inicial</h3><p>Tu lista de partida (${SEED_LIST.length} productos). Añade solo los que no estén ya en la lista.</p><button class="btn" data-act="seed">Añadir lista inicial</button></div>
+      <div class="card"><h3>📝 Lista inicial</h3><p>Tu lista de partida (${SEED_LIST.length} productos). Añade solo los que no estén ya en la lista que tienes abierta.</p><button class="btn" data-act="seed">Añadir lista inicial</button></div>
       <div class="card"><h3>💾 Copia de seguridad</h3>
         <p>Tus datos viven solo en este dispositivo. Exporta un archivo para guardarlos o pasarlos a otro móvil.</p>
         <div class="row2"><button class="btn" data-act="export">⬇️ Exportar</button><button class="btn" data-act="import">⬆️ Importar</button></div></div>
@@ -379,6 +389,34 @@
       save(); closeSheet(); render();
     };
     $('#e-del').onclick = () => { closeSheet(); undoable(`Eliminado “${it.name}”`, () => { state.items = state.items.filter(i => i.id !== id); }); };
+  }
+
+  /* ------------------------------ Varias listas ------------------------------ */
+  function switchList(id) {
+    syncActive();
+    const l = state.lists.find(x => x.id === id);
+    if (!l) return;
+    state.activeId = id; state.items = l.items; save();
+    closeSheet(); showTab('list'); toast(`Lista: ${l.name}`);
+  }
+  function listsSheet() {
+    syncActive();
+    const rows = state.lists.map(l => {
+      const pend = l.items.filter(i => !i.done).length, on = l.id === state.activeId;
+      return `<div class="line"><button class="body-btn grow" data-act="list-open" data-id="${l.id}"><b>${on ? '✓ ' : ''}${esc(l.name)}</b><br><small>${pend} por comprar · ${l.items.length} en total</small></button>
+        <button class="pill-btn" data-act="list-rename" data-id="${l.id}" aria-label="Renombrar ${esc(l.name)}">✏️</button>
+        <button class="pill-btn" data-act="list-del" data-id="${l.id}" ${state.lists.length < 2 ? 'disabled' : ''} aria-label="Borrar ${esc(l.name)}">🗑️</button></div>`;
+    }).join('');
+    openSheet('Mis listas', `<p class="hint">Toca una lista para abrirla. Cada una tiene sus propios productos; los habituales y los precios guardados son comunes a todas.</p>${rows}`,
+      `<button class="btn primary" data-act="list-new">＋ Nueva lista</button>`);
+  }
+  function nameSheet(title, current, onSave) {
+    openSheet(title, `<label class="f"><span>Nombre de la lista</span><input id="ln-name" value="${esc(current)}" maxlength="40" autocomplete="off" placeholder="Compra semanal"></label>`,
+      `<button class="btn" data-act="lists">Cancelar</button><button class="btn primary" id="ln-ok">Guardar</button>`);
+    const go = () => { const n = $('#ln-name').value.trim().slice(0, 40); if (!n) { $('#ln-name').focus(); return; } onSave(n); };
+    $('#ln-ok').onclick = go;
+    $('#ln-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    setTimeout(() => { const i = $('#ln-name'); if (i) { i.focus(); i.select(); } }, 60);
   }
 
   function menuSheet() {
@@ -550,7 +588,7 @@
   /* ------------------------------ Compartir, copiar, copias ------------------------------ */
   function listText() {
     const pend = state.items.filter(i => !i.done);
-    let out = `🛒 Lista de la compra (${pend.length})\n`;
+    let out = `🛒 ${activeList().name} (${pend.length})\n`;
     for (const cid of state.catOrder) {
       const arr = pend.filter(i => i.cat === cid).sort(byName);
       if (!arr.length) continue;
@@ -572,7 +610,7 @@
     toast((await copyText(text)) ? 'Lista copiada al portapapeles' : 'No se pudo copiar');
   }
   function exportData() {
-    const blob = new Blob([JSON.stringify({ app: 'listacompra', exported: new Date().toISOString(), data: state }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ app: 'listacompra', exported: new Date().toISOString(), data: serialize() }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `listacompra-${todayISO()}.json`;
     document.body.appendChild(a); a.click(); a.remove();
@@ -607,6 +645,25 @@
   const actions = {
     'sheet-close': () => closeSheet(),
     menu: () => menuSheet(),
+    lists: () => listsSheet(),
+    'list-open': b => switchList(b.dataset.id),
+    'list-new': () => nameSheet('Nueva lista', '', n => { syncActive(); const l = { id: uid(), name: n, items: [] }; state.lists.push(l); switchList(l.id); }),
+    'list-rename': b => {
+      const l = state.lists.find(x => x.id === b.dataset.id); if (!l) return;
+      nameSheet('Renombrar lista', l.name, n => { l.name = n; save(); render(); listsSheet(); });
+    },
+    'list-del': async b => {
+      const l = state.lists.find(x => x.id === b.dataset.id);
+      if (!l || state.lists.length < 2) return;
+      syncActive();
+      if (await confirmSheet('Borrar lista', `Se borrará “${l.name}” con sus ${l.items.length} productos.`, 'Borrar', true))
+        undoable(`Lista “${l.name}” borrada`, () => {
+          syncActive();
+          state.lists = state.lists.filter(x => x.id !== l.id);
+          if (!state.lists.some(x => x.id === state.activeId)) state.activeId = state.lists[0].id;
+          state.items = activeList().items;
+        });
+    },
     add: () => { const inp = $('#addInput'); const v = inp.value.trim(); if (v) { addFromText(v); inp.value = ''; renderSugg(); } inp.focus(); },
     tab: b => showTab(b.dataset.tab),
     edit: b => editSheet(b.dataset.id),
@@ -631,7 +688,7 @@
       if (!done.length) { toast('Marca primero lo que has metido en el carro'); return; }
       const total = done.reduce((s, i) => s + (lineTotal(i) || 0), 0);
       undoable(`Compra guardada${total > 0 ? ' · ' + eur(total) : ''}`, () => {
-        state.purchases.unshift({ id: uid(), date: todayISO(), total: Math.round(total * 100) / 100,
+        state.purchases.unshift({ id: uid(), list: activeList().name, date: todayISO(), total: Math.round(total * 100) / 100,
           items: done.map(({ name, qty, unit, price, cat }) => ({ name, qty, unit, price, cat })) });
         state.purchases = state.purchases.slice(0, 40);
         state.items = state.items.filter(i => !i.done);
@@ -749,6 +806,6 @@
     _state: () => state };
 
   applyTheme(); applyWake();
-  if (firstRun) { seedInitial(); saveNow(); }
+  if (firstRun) { seedInitial(); activeList().name = 'Lista inicial'; render(); saveNow(); }
   render(); handleLaunch();
 })();

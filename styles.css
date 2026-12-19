@@ -34,7 +34,12 @@ button { cursor: pointer; }
   max-width: 720px; margin: 0 auto;
 }
 .top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-h1 { margin: 0; font-size: 1.2rem; }
+h1 { margin: 0; font-size: 1.2rem; min-width: 0; }
+.title-btn { border: 0; background: transparent; font: inherit; font-weight: 700; color: inherit; padding: 4px 0; display: flex; align-items: center; gap: 6px; max-width: 100%; text-align: left; }
+.title-btn #listName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-btn small { color: var(--mute); }
+.body-btn { border: 0; background: transparent; text-align: left; padding: 4px 0; min-width: 0; }
+.body-btn small { color: var(--mute); }
 .summary { margin-top: 4px; font-size: .88rem; color: var(--mute); }
 .summary b { color: var(--ink); }
 .bar { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 8px 0; }
