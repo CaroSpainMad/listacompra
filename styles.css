@@ -205,3 +205,21 @@ details.prices summary { cursor: pointer; font-weight: 600; }
 .toast button { border: 0; background: transparent; color: #8fe0b0; font-weight: 700; padding: 2px 4px; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Ticket: semáforo y pasos */
+.steps { font-size: .85rem; color: var(--mute); margin: 0 0 8px; }
+.steps b { color: var(--ink); }
+.legend { font-size: .82rem; margin: 6px 0; }
+.legend summary { cursor: pointer; color: var(--mute); }
+.legend p { margin: 4px 0; }
+.sumbar .mut { color: var(--mute); font-weight: 400; font-size: .78rem; align-self: center; }
+.sumbar { display: flex; gap: 14px; flex-wrap: wrap; font-weight: 600; font-size: .9rem; margin: 8px 0 2px; }
+.rv { border-left: 6px solid var(--line); }
+.rv.s-ok { border-left-color: #2e9e5b; }
+.rv.s-maybe { border-left-color: #e08a1e; }
+.rv.s-none { border-left-color: #d64545; }
+.rv.s-skip { border-left-color: var(--line); }
+.rv-top .dot { flex: none; font-size: 1rem; line-height: 1; }
+.rv-why { font-size: .78rem; color: var(--mute); margin: 5px 0 0 2px; }
+.rv.s-maybe .rv-why { color: var(--warn); }
+.rv.s-none .rv-why { color: var(--danger); }

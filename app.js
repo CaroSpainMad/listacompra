@@ -285,12 +285,45 @@
     const rows = list.map(([k, h]) => {
       const cat = CAT_BY_ID[h.cat || classify(h.name)] || CAT_BY_ID.otros;
       const on = pending.has(k);
-      return `<div class="line"><span>${cat.icon}</span><div class="grow">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : ''}</small></div>
+      return `<div class="line"><span>${cat.icon}</span><button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
         <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
         <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
     }).join('');
     $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
   }
+  function habSheet(key) {
+    const h = state.history[key];
+    if (!h) return;
+    const hist = (h.prices || []).length > 1 ? `<p class="hint">Historial de precios: ${h.prices.slice(-6).map(p => `${String(p.d).slice(5).split('-').reverse().join('/')} ${eur(p.p)}`).join(' → ')}</p>` : '';
+    openSheet('Editar habitual', `
+      <label class="f"><span>Nombre</span><input id="he-name" value="${esc(h.name)}" autocomplete="off"></label>
+      <div class="row2">
+        <label class="f"><span>Precio (€)</span><input id="he-price" type="number" inputmode="decimal" step="0.01" min="0" value="${h.price ?? ''}"></label>
+        <label class="f"><span>Por</span><select id="he-unit">${unitOptions(h.unit || '')}</select></label>
+      </div>
+      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${hist}`,
+      `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="he-ok">Guardar</button>`);
+    $('#he-ok').onclick = () => {
+      const name = cleanName($('#he-name').value);
+      if (!name) { $('#he-name').focus(); return; }
+      const pv = $('#he-price').value, price = pv !== '' && !isNaN(pv) ? round2(parseFloat(pv)) : null;
+      const cat = $('#he-cat').value;
+      h.name = name; h.unit = $('#he-unit').value; h.cat = cat !== classify(name) ? cat : null;
+      if (price == null) h.price = null; else recordPrice(h, price, h.unit);
+      const nk = normKey(name);
+      if (nk !== key) {
+        const ex = state.history[nk];
+        if (ex) { ex.count += h.count; ex.last = Math.max(ex.last, h.last); ex.cat = h.cat || ex.cat; if (price != null) { ex.unit = h.unit; recordPrice(ex, price, h.unit); } }
+        else state.history[nk] = h;
+        delete state.history[key];
+      }
+      let upd = 0;
+      if (price != null) state.items.forEach(i => { if (normKey(i.name) === nk && (i.unit || '') === (h.unit || '')) { i.price = price; upd++; } });
+      save(); closeSheet(); render();
+      toast(upd ? `Guardado · precio actualizado también en ${upd} producto${upd === 1 ? '' : 's'} de la lista` : 'Habitual guardado');
+    };
+  }
+
   function renderPurchases() {
     const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${p.list ? esc(p.list) + ' · ' : ''}${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
       <button class="pill-btn" data-act="ticket-for" data-id="${p.id}" aria-label="Comparar con un ticket">🧾 Ticket</button>
@@ -525,88 +558,176 @@
     return l ? l.items : [];
   }
 
+  /* ---------- Ticket · paso 1: revisar con semáforo y actualizar habituales ---------- */
+  const NOISE = /\b(total|subtotal|iva|cambio|entregado|tarjeta|efectivo|nif|cif|ticket|factura|supermercado|gracias|visa|importe|descuento|dto)\b/i;
+  const DOT = { ok: '🟢', maybe: '🟠', none: '🔴', skip: '⚪' };
+  const round2 = n => Math.round(n * 100) / 100;
+
+  function knownProducts(pool) {
+    const m = new Map();
+    Object.entries(state.history).forEach(([k, h]) => m.set(k, { key: k, name: h.name, price: h.price, unit: h.unit || '' }));
+    pool.forEach(it => { const k = normKey(it.name); if (!m.has(k)) m.set(k, { key: k, name: it.name, price: it.price, unit: it.unit || '' }); });
+    return m;
+  }
+  /* Busca a qué producto tuyo corresponde una línea del ticket y con cuánta seguridad */
+  function matchLine(name, known) {
+    const lt = toks(name).length || 1, arr = [];
+    known.forEach(c => {
+      const cov = matchScore(c.name, name);
+      if (cov > 0) { const n = toks(c.name).length; arr.push({ c, cov, n, lcov: cov * n / lt }); }
+    });
+    arr.sort((a, b) => b.cov - a.cov || b.n - a.n || b.lcov - a.lcov);
+    const cands = arr.slice(0, 8).map(x => x.c);
+    const exact = known.get(normKey(name));
+    if (exact) { if (!cands.includes(exact)) cands.unshift(exact); return { key: exact.key, conf: 'ok', why: 'Ya está en tus productos', cands }; }
+    const b = arr[0], s = arr[1];
+    if (!b || b.cov < 0.6) return { key: null, conf: 'none', why: 'No lo reconozco: ¿es un artículo nuevo?', cands };
+    const tie = s && s.cov === b.cov && s.n === b.n;
+    if (b.cov === 1 && b.lcov >= 0.4 && !tie) return { key: b.c.key, conf: 'ok', why: `Coincide con «${b.c.name}»`, cands };
+    return { key: b.c.key, conf: 'maybe', cands,
+      why: tie ? 'Hay varios parecidos: elige el correcto' : b.cov < 1 ? `Solo coincide en parte con «${b.c.name}»` : `Puede ser «${b.c.name}», pero el ticket dice más cosas` };
+  }
+
   function ticketSheet(entries, presetTarget) {
     const rows = entries.map(e => {
       const p = parseEntry(e.text);
-      return p.name ? { text: e.text.replace(/\s*(?:\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i, ''), price: e.price != null ? e.price : p.price, cat: classify(p.name) } : null;
+      return p.name ? { text: e.text.replace(/\s*(?:\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i, ''), price: e.price != null ? e.price : p.price, cat: classify(p.name), userSet: false, incTouched: false } : null;
     }).filter(Boolean);
     if (!rows.length) { closeSheet(); toast('No he encontrado productos en el ticket'); return; }
+
     const tg = checkTargets();
     const firstBuy = tg.find(t => t.key.startsWith('buy:'));
-    const sel = presetTarget && tg.some(t => t.key === presetTarget) ? presetTarget : ((!state.items.length && firstBuy) ? firstBuy.key : tg[0].key);
-    const targetOptions = tg.map(t => `<option value="${t.key}"${t.key === sel ? ' selected' : ''}>${esc(t.label)}</option>`).join('');
-    const body = `<p class="hint">Revisa las líneas: corrige nombres o precios y desmarca lo que no sea un producto.</p>` + rows.map(r => `
-      <div class="rv"><div class="rv-top"><input type="checkbox" checked aria-label="Incluir"><input type="text" value="${esc(r.text)}" aria-label="Producto"></div>
-        <div class="rv-bot"><select aria-label="Sección">${catOptions(r.cat)}</select>
-        <input type="number" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio"></div></div>`).join('') + `
-      <div class="card" style="margin-top:12px"><h3>¿Qué hago con este ticket?</h3>
-        <label class="f"><span>Comparar con</span><select id="tk-target">${targetOptions}</select></label>
-        <label class="switch"><input type="checkbox" id="tk-prices" checked> 💶 Actualizar precios</label>
-        <label class="switch"><input type="checkbox" id="tk-art" checked> ➕ Guardar artículos nuevos en mis habituales</label>
-        <label class="switch"><input type="checkbox" id="tk-check" checked> ✅ Comprobar que he comprado todo lo de la lista</label></div>`;
-    openSheet('Ticket de compra', body, `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="tk-ok">Procesar ticket</button>`);
+    let target = presetTarget && tg.some(t => t.key === presetTarget) ? presetTarget : ((!state.items.length && firstBuy) ? firstBuy.key : tg[0].key);
+    let pool = [], known = new Map();
+    const rowName = r => parseEntry(r.text).name || '';
+
+    function rematch(r) {
+      const name = rowName(r), m = matchLine(name, known);
+      r.cands = m.cands;
+      if (m.conf !== 'ok' && NOISE.test(name)) { r.assign = 'skip'; r.conf0 = 'skip'; r.why0 = 'Parece una línea de cabecera o total: se ignora'; }
+      else { r.assign = m.key || 'new'; r.conf0 = m.conf; r.why0 = m.why; }
+      if (!r.incTouched) r.inc = r.conf0 === 'ok' || r.conf0 === 'maybe';
+    }
+    function perUnit(r, c) {                       // precio por unidad que se guarda en habituales
+      const it = c && pool.find(i => normKey(i.name) === c.key);
+      return r.price == null ? null : (it && !it.unit && it.qty > 1 ? round2(r.price / it.qty) : r.price);
+    }
+    function evalRow(r) {
+      if (r.assign === 'skip') return { conf: 'skip', why: r.userSet ? 'No es un producto: se ignora' : r.why0 };
+      const c = r.assign === 'new' ? null : known.get(r.assign);
+      let conf = r.userSet ? 'ok' : r.conf0;
+      let why = r.userSet ? (c ? `Confirmado por ti: «${c.name}»` : 'Lo guardarás como artículo nuevo') : r.why0;
+      if (c && c.price != null) why += ` · antes ${eur(c.price)}`;
+      const pu = perUnit(r, c);
+      if (c && c.price > 0 && pu != null && !r.userSet && conf === 'ok' && (pu / c.price > 1.4 || pu / c.price < 0.7)) { conf = 'maybe'; why = `El precio cambia mucho (antes ${eur(c.price)}): ¿está bien?`; }
+      if (r.price == null && conf !== 'none') { why += ' · sin precio'; if (conf === 'ok' && !r.userSet) conf = 'maybe'; }
+      return { conf, why };
+    }
+    function reknow() { pool = targetItems(target).filter(i => !i._ro); known = knownProducts(pool); rows.forEach(r => { if (!r.userSet) rematch(r); else r.cands = matchLine(rowName(r), known).cands; }); }
+
+    const rowHTML = (r, i) => {
+      const ev = evalRow(r), opts = [...(r.cands || [])];
+      if (r.assign !== 'new' && r.assign !== 'skip' && !opts.some(c => c.key === r.assign) && known.get(r.assign)) opts.unshift(known.get(r.assign));
+      const selOpts = opts.map(c => `<option value="${esc(c.key)}"${c.key === r.assign ? ' selected' : ''}>${esc(c.name)}${c.price != null ? ' · ' + eur(c.price) : ''}</option>`).join('')
+        + `<option value="new"${r.assign === 'new' ? ' selected' : ''}>➕ Artículo nuevo</option><option value="skip"${r.assign === 'skip' ? ' selected' : ''}>🚫 Ignorar esta línea</option>`;
+      return `<div class="rv s-${ev.conf}${r.inc && ev.conf !== 'skip' ? '' : ' off'}" data-i="${i}">
+        <div class="rv-top"><input type="checkbox" class="rv-inc" ${r.inc && ev.conf !== 'skip' ? 'checked' : ''} ${ev.conf === 'skip' ? 'disabled' : ''} aria-label="Actualizar habituales con esta línea">
+          <span class="dot" title="${ev.conf}">${DOT[ev.conf]}</span><input type="text" class="rv-text" value="${esc(r.text)}" aria-label="Línea del ticket"></div>
+        <div class="rv-why">${esc(ev.why)}</div>
+        <div class="rv-bot"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
+          <input type="number" class="rv-price" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio de la línea"></div>
+        ${r.assign === 'new' ? `<div class="rv-bot" style="grid-template-columns:1fr"><select class="rv-cat" aria-label="Sección">${catOptions(r.cat)}</select></div>` : ''}</div>`;
+    };
+    function paint() {
+      const cnt = { ok: 0, maybe: 0, none: 0 }, upd = rows.filter(r => { const e = evalRow(r); if (e.conf !== 'skip') cnt[e.conf]++; return r.inc && e.conf !== 'skip'; }).length;
+      const box = $('#tk-rows'), sc = box.closest('.sheet-b') || box.parentElement, top = sc ? sc.scrollTop : 0;
+      box.innerHTML = rows.map(rowHTML).join('');
+      if (sc) sc.scrollTop = top;
+      $('#tk-sum').innerHTML = `<div class="sumbar"><span>🟢 ${cnt.ok}</span><span>🟠 ${cnt.maybe}</span><span>🔴 ${cnt.none}</span><span class="mut">seguros · dudosos · sin reconocer</span></div>`
+        + (cnt.none ? `<button class="btn small" data-tk="reds" style="margin-top:8px">➕ Añadir los 🔴 como artículos nuevos</button>` : '');
+      $('#tk-ok').textContent = upd ? `Actualizar ${upd} y seguir` : 'Seguir sin actualizar';
+    }
+
+    const targetOptions = tg.map(t => `<option value="${t.key}"${t.key === target ? ' selected' : ''}>${esc(t.label)}</option>`).join('');
+    const body = `<div class="steps"><b>① Revisar el ticket</b> › ② ¿Falta algo?</div>
+      <label class="f"><span>Comparar con</span><select id="tk-target">${targetOptions}</select></label>
+      <details class="legend"><summary>¿Qué significan los colores?</summary>
+        <p>🟢 <b>Seguro</b>: es un producto que ya tienes.</p><p>🟠 <b>Dudoso</b>: confírmalo o elige el correcto en el desplegable.</p>
+        <p>🔴 <b>No lo reconozco</b>: no se guarda salvo que lo marques como artículo nuevo.</p><p>La casilla ✔ decide qué líneas actualizan tus habituales; el precio se puede corregir.</p></details>
+      <div id="tk-sum"></div><div id="tk-rows"></div>
+      <label class="switch" style="margin-top:10px"><input type="checkbox" id="tk-check" checked> ✅ Después, comprobar si falta algo de «Comparar con»</label>`;
+    openSheet('Ticket · paso 1 de 2', body, `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="tk-ok">Seguir</button>`);
+    reknow(); paint();
+
+    $('#tk-target').onchange = e => { target = e.target.value; reknow(); paint(); };
+    $('#tk-sum').onclick = e => { if (e.target.closest('[data-tk=reds]')) { rows.forEach(r => { if (evalRow(r).conf === 'none') { r.inc = true; r.incTouched = true; } }); paint(); } };
+    $('#tk-rows').onchange = e => {
+      const d = e.target.closest('.rv'); if (!d) return;
+      const r = rows[+d.dataset.i], t = e.target;
+      if (t.classList.contains('rv-inc')) { r.inc = t.checked; r.incTouched = true; }
+      else if (t.classList.contains('rv-text')) { r.text = t.value; if (!r.userSet) rematch(r); }
+      else if (t.classList.contains('rv-assign')) { r.assign = t.value; r.userSet = true; if (!r.incTouched) r.inc = t.value !== 'skip'; }
+      else if (t.classList.contains('rv-price')) { r.price = t.value !== '' && !isNaN(t.value) ? round2(parseFloat(t.value)) : null; }
+      else if (t.classList.contains('rv-cat')) { r.cat = t.value; }
+      paint();
+    };
     $('#tk-ok').onclick = () => {
-      const lines = $$('.rv', dlg).filter(d => d.querySelector('input[type=checkbox]').checked).map(d => {
-        const ins = $$('input', d), p = parseEntry(ins[1].value), pv = ins[2].value;
-        return { name: p.name, cat: $('select', d).value, price: pv !== '' && !isNaN(pv) ? Math.round(parseFloat(pv) * 100) / 100 : p.price };
-      }).filter(l => l.name);
-      processTicket(lines, { prices: $('#tk-prices').checked, articles: $('#tk-art').checked, check: $('#tk-check').checked, target: $('#tk-target').value });
+      const lines = rows.filter(r => r.assign !== 'skip' && rowName(r)).map(r => ({ name: rowName(r), price: r.price, key: r.assign === 'new' ? normKey(rowName(r)) : r.assign }));
+      let priced = 0, created = 0;
+      rows.filter(r => r.inc && r.assign !== 'skip' && rowName(r)).forEach(r => {
+        const name = rowName(r);
+        let h, c = null;
+        if (r.assign === 'new') {
+          const existed = !!state.history[normKey(name)];
+          h = ensureHist(name);
+          if (!existed) { h.name = name; h.count = 1; created++; }
+          h.cat = r.cat !== classify(name) ? r.cat : h.cat;
+        } else {
+          c = known.get(r.assign);
+          h = state.history[r.assign] || ensureHist(c.name);
+          if (!h.name) h.name = c.name;
+        }
+        h.last = Date.now();
+        const it = c && pool.find(i => normKey(i.name) === c.key);
+        const pu = perUnit(r, c || { key: normKey(name) });
+        if (pu != null) { recordPrice(h, pu, it ? it.unit : h.unit); priced++; if (it && !it.unit) it.price = pu; }
+      });
+      save(); render();
+      const summary = `Habituales actualizados: <b>${priced}</b> con precio${created ? ` · <b>${created}</b> artículo${created === 1 ? '' : 's'} nuevo${created === 1 ? '' : 's'}` : ''}.`;
+      if ($('#tk-check').checked) { checkSheet(lines, target, summary); return; }
+      closeSheet();
+      toast(`Habituales: ${priced} precios actualizados${created ? ` · ${created} nuevos` : ''}`, null, null, 5000);
     };
   }
 
-  function processTicket(lines, opt) {
-    let priced = 0, created = 0;
-    const pool = targetItems(opt.target).filter(i => !i._ro);
-    for (const l of lines) {
-      const key = normKey(l.name);
-      let h = state.history[key];
-      if (!h && opt.articles) {
-        h = ensureHist(l.name); h.name = l.name; h.count = 1; h.last = Date.now(); created++;
-        if (l.cat !== classify(l.name)) h.cat = l.cat;
-      }
-      if (opt.prices && l.price != null) {
-        let done = false;
-        if (h) { recordPrice(h, l.price, h.unit); done = true; }
-        const it = bestItem(l.name, pool);              // el producto de tu lista al que corresponde la línea
-        if (it) {
-          const ih = ensureHist(it.name); ih.name = ih.name || it.name;
-          if (ih !== h) recordPrice(ih, it.unit ? l.price : Math.round(l.price / it.qty * 100) / 100, it.unit);
-          if (!it.unit) it.price = Math.round(l.price / it.qty * 100) / 100;
-          done = true;
-        }
-        if (done) priced++;
-      }
-    }
-    save(); render();
-    if (opt.check) { checkSheet(lines, opt.target); return; }
-    closeSheet();
-    toast(`Precios actualizados: ${priced} · Artículos nuevos: ${created}`, null, null, 5000);
-  }
-
-  function checkSheet(lines, target) {
+  /* ---------- Ticket · paso 2: ¿he comprado todo? ---------- */
+  function checkSheet(lines, target, summary) {
     const items = targetItems(target), ro = String(target).startsWith('buy:');
     const label = (checkTargets().find(t => t.key === target) || { label: '' }).label;
+    const done = summary ? `<p class="hint">✅ ${summary}</p>` : '';
     if (!items.length) { closeSheet(); toast(ro ? 'Esa compra no tiene productos' : 'Esa lista está vacía: no hay nada que comprobar'); return; }
     const used = new Set();
     const res = items.map(it => {
-      let best = -1, bs = 0;
-      lines.forEach((l, i) => { const s = matchScore(it.name, l.name); if (s > bs) { bs = s; best = i; } });
-      if (bs >= 0.6) { used.add(best); return { it, line: lines[best] }; }
-      return { it, line: null };
+      const k = normKey(it.name);
+      let i = lines.findIndex(l => l.key === k), sure = i >= 0;
+      if (!sure) { let bs = 0; lines.forEach((l, j) => { const s = matchScore(it.name, l.name); if (s > bs) { bs = s; i = j; } }); if (bs < 0.6) i = -1; }
+      if (i >= 0) used.add(i);
+      return { it, line: i >= 0 ? lines[i] : null, sure };
     });
     const found = res.filter(r => r.line), missing = res.filter(r => !r.line);
     const extra = lines.filter((_, i) => !used.has(i));
     const warn = ro ? 'Estaba en la compra guardada pero no sale en el ticket' : 'Lo tenías en el carro pero no sale en el ticket';
-    const row = (r, on) => `<div class="line"><div class="grow">${esc(r.it.name)}${r.line ? `<br><small>Ticket: ${esc(r.line.name)}${r.line.price != null ? ' · ' + eur(r.line.price) : ''}</small>` : (r.it.done ? `<br><small style="color:var(--warn)">${warn}</small>` : '')}</div>
+    const row = (r, on) => `<div class="line"><span>${r.line ? (r.sure ? '🟢' : '🟠') : '🔴'}</span><div class="grow">${esc(r.it.name)}${r.line ? `<br><small>Ticket: ${esc(r.line.name)}${r.line.price != null ? ' · ' + eur(r.line.price) : ''}${r.sure ? '' : ' · parecido, no seguro'}</small>` : (r.it.done ? `<br><small style="color:var(--warn)">${warn}</small>` : '')}</div>
       ${ro ? '' : `<label class="chk" style="width:44px"><input type="checkbox" data-ck="${r.it.id}" ${on ? 'checked' : ''} aria-label="Comprado: ${esc(r.it.name)}"></label>`}</div>`;
-    const body = `<p class="hint">Comparado con: <b>${esc(label)}</b></p>
+    const body = `<div class="steps">① Revisar el ticket › <b>② ¿Falta algo?</b></div>${done}
+      <p class="hint">Comparado con: <b>${esc(label)}</b></p>
       <p class="hint"><b>${found.length}</b> de <b>${res.length}</b> productos ${ro ? 'de esa compra' : 'de la lista'} aparecen en el ticket${missing.length ? ` · faltan <b>${missing.length}</b>.` : ' · ¡todo está en el ticket!'}</p>
-      ${missing.length ? `<div class="card"><h3>❌ No aparecen en el ticket (${missing.length})</h3>${ro ? '' : '<p>Marca los que sí compraste aunque el ticket no los reconozca.</p>'}${missing.map(r => row(r, r.it.done)).join('')}</div>` : ''}
-      ${found.length ? `<div class="card"><h3>✅ Comprados (${found.length})</h3>${found.map(r => row(r, true)).join('')}</div>` : ''}
+      ${missing.length ? `<div class="card"><h3>🔴 No aparecen en el ticket (${missing.length})</h3>${ro ? '' : '<p>Marca los que sí compraste aunque el ticket no los reconozca.</p>'}${missing.map(r => row(r, r.it.done)).join('')}</div>` : ''}
+      ${found.length ? `<div class="card"><h3>🟢 Comprados (${found.length})</h3>${found.map(r => row(r, true)).join('')}</div>` : ''}
       ${extra.length ? `<div class="card"><h3>🧾 Extras fuera de la lista (${extra.length})</h3><p>${extra.map(l => esc(l.name)).join(', ')}</p></div>` : ''}`;
-    openSheet('Comprobar la compra', body, ro
+    openSheet('Ticket · paso 2 de 2', body, ro
       ? `<button class="btn primary" data-act="sheet-close">Cerrar</button>`
-      : `<button class="btn" data-act="sheet-close">Cerrar sin cambios</button><button class="btn primary" id="ck-ok">Aplicar</button>`);
+      : `<button class="btn" data-act="sheet-close">Cerrar sin cambios</button><button class="btn primary" id="ck-ok">Marcar comprados</button>`);
     if (ro) return;
     $('#ck-ok').onclick = () => {
       let marked = 0;
@@ -728,6 +849,7 @@
     },
     'keep-awake': () => { state.settings.keepAwake = !state.settings.keepAwake; save(); applyWake(); closeSheet(); toast(state.settings.keepAwake ? 'La pantalla no se apagará' : 'Pantalla normal'); },
     'hab-add': b => { const h = state.history[b.dataset.key]; if (!h) return; const r = addItem({ name: h.name, cat: h.cat || undefined, price: h.price, unit: h.unit }); if (r && r.merged) toast('Ya estaba en la lista'); },
+    'hab-edit': b => habSheet(b.dataset.key),
     'hab-del': b => { delete state.history[b.dataset.key]; save(); render(); },
     'ticket-for': b => { if (window.Tools) Tools.photo({ mode: 'ticket', target: 'buy:' + b.dataset.id }); },
     repeat: b => {
