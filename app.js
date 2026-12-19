@@ -608,9 +608,9 @@
       else { r.assign = m.key || 'new'; r.conf0 = m.conf; r.why0 = m.why; }
       if (!r.incTouched) r.inc = r.conf0 === 'ok' || r.conf0 === 'maybe';
     }
-    function perUnit(r, c) {                       // precio por unidad que se guarda en habituales
-      const it = c && pool.find(i => normKey(i.name) === c.key);
-      return r.price == null ? null : (it && !it.unit && it.qty > 1 ? round2(r.price / it.qty) : r.price);
+    function lineCalc(r) {                         // «2 yogur 1,10» → 0,55 €/ud · «0,512 kg manzanas 1,53» → 2,99 €/kg
+      const p = parseEntry(r.text), qty = p.qty > 0 ? p.qty : 1, unit = p.unit || '';
+      return { qty, unit, pu: r.price == null ? null : round2(r.price / qty) };
     }
     function evalRow(r) {
       if (r.assign === 'skip') return { conf: 'skip', why: r.userSet ? 'No es un producto: se ignora' : r.why0 };
@@ -618,13 +618,19 @@
       let conf = r.userSet ? 'ok' : r.conf0;
       let why = r.userSet ? (c ? `Confirmado por ti: «${c.name}»` : 'Lo guardarás como artículo nuevo') : r.why0;
       if (c && c.price != null) why += ` · antes ${eur(c.price)}`;
-      const pu = perUnit(r, c);
-      if (c && c.price > 0 && pu != null && !r.userSet && conf === 'ok' && (pu / c.price > 1.4 || pu / c.price < 0.7)) { conf = 'maybe'; why = `El precio cambia mucho (antes ${eur(c.price)}): ¿está bien?`; }
+      const lc = lineCalc(r), pu = lc.pu;
+      if (c && !r.userSet && c.price != null && (c.unit || '') !== lc.unit && conf === 'ok') { conf = 'maybe'; why = `El ticket cuenta en ${UNIT_LABEL[lc.unit]} y tu habitual en ${UNIT_LABEL[c.unit || '']}: revisa el precio`; }
+      else if (c && c.price > 0 && pu != null && !r.userSet && conf === 'ok' && (pu / c.price > 1.4 || pu / c.price < 0.7)) { conf = 'maybe'; why = `El precio cambia mucho (antes ${eur(c.price)}): ¿está bien?`; }
       if (r.price == null && conf !== 'none') { why += ' · sin precio'; if (conf === 'ok' && !r.userSet) conf = 'maybe'; }
       return { conf, why };
     }
     function reknow() { pool = targetItems(target).filter(i => !i._ro); known = knownProducts(pool); rows.forEach(r => { if (!r.userSet) rematch(r); else r.cands = matchLine(rowName(r), known).cands; }); }
 
+    function calcHTML(r, ev) {
+      if (ev.conf === 'skip' || r.price == null) return '';
+      const lc = lineCalc(r), u = UNIT_LABEL[lc.unit];
+      return `<div class="rv-calc">💶 Se guarda: <b>${eur(lc.pu)}/${u}</b>${lc.qty !== 1 ? ` (${eur(r.price)} ÷ ${String(lc.qty).replace('.', ',')} ${lc.unit ? u : 'uds'})` : ''}</div>`;
+    }
     const rowHTML = (r, i) => {
       const ev = evalRow(r), opts = [...(r.cands || [])];
       if (r.assign !== 'new' && r.assign !== 'skip' && !opts.some(c => c.key === r.assign) && known.get(r.assign)) opts.unshift(known.get(r.assign));
@@ -633,7 +639,7 @@
       return `<div class="rv s-${ev.conf}${r.inc && ev.conf !== 'skip' ? '' : ' off'}" data-i="${i}">
         <div class="rv-top"><input type="checkbox" class="rv-inc" ${r.inc && ev.conf !== 'skip' ? 'checked' : ''} ${ev.conf === 'skip' ? 'disabled' : ''} aria-label="Actualizar habituales con esta línea">
           <span class="dot" title="${ev.conf}">${DOT[ev.conf]}</span><input type="text" class="rv-text" value="${esc(r.text)}" aria-label="Línea del ticket"></div>
-        <div class="rv-why">${esc(ev.why)}</div>
+        <div class="rv-why">${esc(ev.why)}</div>${calcHTML(r, ev)}
         <div class="rv-bot"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
           <input type="number" class="rv-price" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio de la línea"></div>
         ${r.assign === 'new' ? `<div class="rv-bot" style="grid-template-columns:1fr"><select class="rv-cat" aria-label="Sección">${catOptions(r.cat)}</select></div>` : ''}</div>`;
@@ -688,9 +694,8 @@
           if (!h.name) h.name = c.name;
         }
         h.last = Date.now();
-        const it = c && pool.find(i => normKey(i.name) === c.key);
-        const pu = perUnit(r, c || { key: normKey(name) });
-        if (pu != null) { recordPrice(h, pu, it ? it.unit : h.unit); priced++; if (it && !it.unit) it.price = pu; }
+        const it = c && pool.find(i => normKey(i.name) === c.key), lc = lineCalc(r);
+        if (lc.pu != null) { recordPrice(h, lc.pu, lc.unit); h.unit = lc.unit; priced++; if (it && (it.unit || '') === lc.unit) it.price = lc.pu; }
       });
       save(); render();
       const summary = `Habituales actualizados: <b>${priced}</b> con precio${created ? ` · <b>${created}</b> artículo${created === 1 ? '' : 's'} nuevo${created === 1 ? '' : 's'}` : ''}.`;

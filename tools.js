@@ -78,6 +78,7 @@ window.Tools = (() => {
       let l = raw.replace(/[|_~=«»“”"`´¦]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!l) continue;
       let price = null;
+      if (ticket) { const m2 = l.match(/^(.*?\S)\s+\d{1,4}[.,]\d{2}\s+(\d{1,4}[.,]\d{2})\s*(?:€|eur|euros)?\s*[A-Za-z]?$/i); if (m2) l = m2[1] + ' ' + m2[2]; }
       const m = l.match(/(\d{1,4}[.,]\d{2})\s*(?:€|eur|euros)?\s*[A-Za-z]?$/i);
       if (m && m.index > 0) { price = parseFloat(m[1].replace(',', '.')); l = l.slice(0, m.index).trim(); }
       if (ticket && NOISE.test(l)) continue;
@@ -94,20 +95,29 @@ window.Tools = (() => {
     if (opts && opts.mode) photoMode = opts.mode;
     presetTarget = (opts && opts.target) || null;
     const seg = (id, label) => `<button type="button" data-mode="${id}" class="${photoMode === id ? 'on' : ''}">${label}</button>`;
-    App.openSheet('Foto de lista o ticket', `
+    App.openSheet('Foto, texto o ticket', `
       <p class="hint">Haz una foto o elige una imagen. Funciona bien con texto <b>impreso</b> (listas, tickets, recetas) y regular con letra a mano.</p>
       <div class="seg" id="ph-seg">${seg('list', '📝 Lista')}${seg('ticket', '🧾 Ticket')}</div>
       <div class="row2">
         <button class="btn primary" id="ph-cam">📷 Hacer foto</button>
         <button class="btn" id="ph-file">🖼️ Elegir imagen</button>
       </div>
+      <div class="row2" style="margin-top:8px">
+        <button class="btn" id="ph-paste">📋 Pegar texto</button>
+        <button class="btn" id="ph-txt">📄 Subir .txt</button>
+      </div>
+      <div id="ph-textbox" hidden>
+        <label class="f"><span>Texto: unidades, descripción y precio de la línea. Ej.: <i>2 yogur natural 1,10</i> o <i>0,512 kg manzanas 1,53</i> (la app calcula el precio por unidad o por kilo)</span><textarea id="ph-text" placeholder="2 yogur natural 1,10&#10;0,512 kg manzanas 1,53&#10;Pan de molde 1,89"></textarea></label>
+        <button class="btn primary" id="ph-go" style="width:100%">Procesar texto</button>
+      </div>
+      <input type="file" id="ph-in-txt" accept=".txt,.csv,text/plain" hidden>
       <input type="file" id="ph-in-cam" accept="image/*" capture="environment" hidden>
       <input type="file" id="ph-in-file" accept="image/*" hidden>
       <div id="ph-out"></div>
       <p class="hint">La primera vez descarga el motor de lectura (~15 MB); después queda guardado en el dispositivo.</p>`);
     const hintEl = $('#ph-seg').previousElementSibling;
     const setHint = () => { hintEl.innerHTML = photoMode === 'ticket'
-      ? 'Sube la foto del <b>ticket</b>: podrás actualizar precios, guardar artículos nuevos y comprobar que has comprado todo lo de la lista.'
+      ? 'Sube el <b>ticket</b> en foto, pegando su texto o con un .txt (tickets digitales): revisarás cada línea y podrás actualizar precios y comprobar la compra.'
       : 'Haz una foto o elige una imagen. Funciona bien con texto <b>impreso</b> (listas, recetas) y regular con letra a mano.'; };
     setHint();
     $('#ph-seg').addEventListener('click', e => {
@@ -123,6 +133,41 @@ window.Tools = (() => {
       if (!f) return;
       await runOCR(f);
     };
+    /* texto: portapapeles o archivo .txt */
+    const handleText = text => {
+      text = String(text || '').trim();
+      const out = $('#ph-out');
+      if (!text) { out.innerHTML = '<p class="hint">No hay texto que procesar.</p>'; return; }
+      if (photoMode === 'ticket') {
+        const lines = linesFromOCR(text, true);
+        if (!lines.length) { out.innerHTML = '<p class="hint">No he encontrado productos con precio en ese texto. Cada línea debería terminar con el precio (1,05).</p>'; return; }
+        App.ticket(lines, presetTarget);
+      } else {
+        const lines = App.splitList(text);
+        if (!lines.length) { out.innerHTML = '<p class="hint">No he encontrado productos en ese texto.</p>'; return; }
+        App.review(lines.map(x => ({ text: x })), { title: 'Productos del texto' });
+      }
+    };
+    $('#ph-paste').onclick = async () => {
+      const box = $('#ph-textbox'), ta = $('#ph-text');
+      box.hidden = false;
+      let got = '';
+      try { got = await navigator.clipboard.readText(); } catch (_) { }
+      if (got && got.trim()) { ta.value = got; $('#ph-out').innerHTML = '<p class="hint">He pegado el portapapeles. Revísalo y pulsa «Procesar texto».</p>'; }
+      else { $('#ph-out').innerHTML = '<p class="hint">No he podido leer el portapapeles (el navegador no lo permite o está vacío). Pega el texto a mano en el cuadro.</p>'; }
+      ta.focus();
+    };
+    $('#ph-go').onclick = () => handleText($('#ph-text').value);
+    $('#ph-txt').onclick = () => $('#ph-in-txt').click();
+    $('#ph-in-txt').addEventListener('change', async e => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      if (f.size > 1e6) { $('#ph-out').innerHTML = '<p class="hint">El archivo es demasiado grande para ser un ticket o una lista.</p>'; return; }
+      let text = new TextDecoder('utf-8').decode(await f.arrayBuffer());
+      if (text.includes('\uFFFD')) text = new TextDecoder('windows-1252').decode(await f.arrayBuffer());   // txt de Windows con tildes
+      $('#ph-textbox').hidden = false; $('#ph-text').value = text;
+      handleText(text);
+    });
     $('#ph-in-cam').addEventListener('change', onFile);
     $('#ph-in-file').addEventListener('change', onFile);
   }
