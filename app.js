@@ -1,0 +1,754 @@
+'use strict';
+/* =====================================================================
+   LISTA DE LA COMPRA · lógica principal
+   Datos: localStorage ("listacompra:v1"). Sin servidor, sin cuentas.
+   ===================================================================== */
+(() => {
+  const KEY = 'listacompra:v1';
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+  const eur = n => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+  const fmtNum = n => String(Math.round(n * 1000) / 1000).replace('.', ',');
+  const round3 = n => Math.round(n * 1000) / 1000;
+  const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const fmtDate = iso => { const [y, m, d] = String(iso).split('-'); return `${d}/${m}/${y}`; };
+
+  /* ------------------------------ Estado ------------------------------ */
+  function freshState() {
+    return {
+      v: 1, items: [], history: {}, barcodes: {}, purchases: [],
+      catOrder: CATS.map(c => c.id), collapsed: {}, doneOpen: true,
+      settings: { theme: 'auto', keepAwake: false, stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
+    };
+  }
+  function normalizeState(s) {
+    const d = freshState();
+    if (!s || typeof s !== 'object') return d;
+    const out = { ...d, ...s };
+    out.settings = { ...d.settings, ...(s.settings || {}) };
+    if (!Array.isArray(out.settings.stores)) out.settings.stores = d.settings.stores;
+    out.items = (Array.isArray(s.items) ? s.items : []).filter(i => i && i.name).map(i => ({
+      id: i.id || uid(), name: String(i.name),
+      qty: Number(i.qty) > 0 ? Number(i.qty) : 1,
+      unit: UNITS.includes(i.unit) ? i.unit : '',
+      price: i.price != null && i.price !== '' && !isNaN(i.price) ? Number(i.price) : null,
+      cat: CAT_BY_ID[i.cat] ? i.cat : 'otros', note: i.note || '', done: !!i.done, t: i.t || Date.now()
+    }));
+    out.history = s.history && typeof s.history === 'object' ? s.history : {};
+    out.barcodes = s.barcodes && typeof s.barcodes === 'object' ? s.barcodes : {};
+    out.purchases = Array.isArray(s.purchases) ? s.purchases : [];
+    out.collapsed = s.collapsed && typeof s.collapsed === 'object' ? s.collapsed : {};
+    out.catOrder = (Array.isArray(s.catOrder) ? s.catOrder : []).filter(c => CAT_BY_ID[c]);
+    CATS.forEach(c => { if (!out.catOrder.includes(c.id)) out.catOrder.push(c.id); });
+    return out;
+  }
+  const firstRun = (() => { try { return localStorage.getItem(KEY) === null; } catch (_) { return false; } })();
+  let state = (() => { try { return normalizeState(JSON.parse(localStorage.getItem(KEY))); } catch (_) { return freshState(); } })();
+  let saveTimer;
+  const saveNow = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) { /* almacenamiento bloqueado o lleno */ } };
+  const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 120); };
+  addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (_) { /* opcional */ }
+
+  /* ------------------------------ Aviso ------------------------------ */
+  let toastTimer;
+  function toast(msg, actLabel, fn, ms = 3500) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${esc(msg)}</span>` + (actLabel ? `<button type="button">${esc(actLabel)}</button>` : '');
+    el.hidden = false;
+    const b = el.querySelector('button');
+    if (b) b.onclick = () => { el.hidden = true; if (fn) fn(); };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  }
+  function undoable(msg, fn) {
+    const snap = JSON.stringify(state);
+    fn(); save(); render();
+    toast(msg, 'Deshacer', () => { state = normalizeState(JSON.parse(snap)); save(); render(); }, 6000);
+  }
+
+  /* ------------------------------ Hojas (diálogos) ------------------------------ */
+  const dlg = $('#sheet');
+  let sheetCleanup = null;
+  function runCleanup() { if (sheetCleanup) { const c = sheetCleanup; sheetCleanup = null; try { c(); } catch (_) { } } }
+  function openSheet(title, body, footer = '', cleanup = null) {
+    runCleanup();
+    sheetCleanup = cleanup;
+    dlg.innerHTML = `<div class="sheet-in"><header class="sheet-h"><h2>${esc(title)}</h2><button type="button" class="x" data-act="sheet-close" aria-label="Cerrar">✕</button></header>` +
+      `<div class="sheet-b">${body}</div>${footer ? `<footer class="sheet-f">${footer}</footer>` : ''}</div>`;
+    if (!dlg.open) dlg.showModal();
+    return dlg;
+  }
+  function closeSheet() { if (dlg.open) dlg.close(); runCleanup(); }
+  /* El evento 'close' llega después: si ya se ha abierto otra hoja justo detrás, no la toques */
+  dlg.addEventListener('close', () => { if (dlg.open) return; runCleanup(); dlg.innerHTML = ''; });
+  dlg.addEventListener('click', e => { if (e.target === dlg) closeSheet(); });
+  function confirmSheet(title, msg, okLabel = 'Aceptar', danger = false) {
+    return new Promise(res => {
+      let result = false;
+      openSheet(title, `<p>${esc(msg)}</p>`,
+        `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cf-ok">${esc(okLabel)}</button>`,
+        () => res(result));
+      $('#cf-ok').onclick = () => { result = true; closeSheet(); };
+    });
+  }
+
+  /* ------------------------------ Texto → producto ------------------------------ */
+  function splitList(text) {
+    return String(text || '').split(/\r?\n|;|(?<!\d),(?!\d)/).map(s => s.trim()).filter(Boolean);
+  }
+  const UNIT_ALIASES = { kg: 'kg', kilo: 'kg', kilos: 'kg', g: 'g', gr: 'g', gramo: 'g', gramos: 'g', l: 'l', litro: 'l', litros: 'l', ml: 'ml',
+    ud: '', uds: '', 'ud.': '', 'uds.': '', unidad: '', unidades: '', x: '', '×': '', pack: 'pack', packs: 'pack', paquete: 'pack', paquetes: 'pack' };
+  function cleanName(n) {
+    n = n.replace(/\s+/g, ' ').replace(/[\s.,;:\-–]+$/, '').trim();
+    if (n.length > 3 && n === n.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(n)) n = n.toLowerCase();
+    return n.charAt(0).toUpperCase() + n.slice(1);
+  }
+  function parseEntry(raw) {
+    let s = String(raw || '').replace(/\s+/g, ' ').trim();
+    s = s.replace(/^(?:[-–—•*·□☐✔✓]+|\[[ xX✓]?\]|\([ xX✓]?\))\s*/, '').trim();
+    let qty = 1, unit = '', price = null;
+    const mp = s.match(/^(.*\S)\s+(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i);
+    if (mp) { price = parseFloat(mp[2].replace(',', '.')); s = mp[1]; }
+    const m = s.match(/^(\d+(?:[.,]\d+)?)\s*(kg|kilos?|gr?|gramos?|l|litros?|ml|uds?\.?|unidades?|x|×|packs?|paquetes?)?\s+(?:de\s+)?(.+)$/i);
+    if (m) {
+      qty = parseFloat(m[1].replace(',', '.')) || 1;
+      const u = (m[2] || '').toLowerCase();
+      let uu = u in UNIT_ALIASES ? UNIT_ALIASES[u] : '';
+      if (uu === 'g') { qty = qty / 1000; uu = 'kg'; }
+      if (uu === 'ml') { qty = qty / 1000; uu = 'l'; }
+      unit = uu; s = m[3];
+    } else {
+      const m2 = s.match(/^(.+?)\s*(?:x|×)\s*(\d+)$/i);
+      if (m2) { s = m2[1]; qty = parseInt(m2[2], 10) || 1; }
+    }
+    return { name: cleanName(s), qty: round3(qty), unit, price };
+  }
+
+  /* ------------------------------ Historial y precios ------------------------------ */
+  function ensureHist(name) {
+    const key = normKey(name);
+    if (!state.history[key]) state.history[key] = { name, cat: null, price: null, unit: '', count: 0, last: 0, prices: [] };
+    return state.history[key];
+  }
+  function recordPrice(h, price, unit) {
+    if (price == null || isNaN(price)) return;
+    h.price = price; if (unit) h.unit = unit;
+    const d = todayISO();
+    const last = h.prices[h.prices.length - 1];
+    if (last && last.d === d) last.p = price;
+    else if (!last || last.p !== price) h.prices.push({ d, p: price });
+    if (h.prices.length > 20) h.prices = h.prices.slice(-20);
+  }
+
+  /* ------------------------------ Alta de productos ------------------------------ */
+  function addItem(p) {
+    const name = cleanName(p.name || '');
+    if (!name) return null;
+    const key = normKey(name);
+    const qty = p.qty > 0 ? p.qty : 1;
+    const h = state.history[key];
+    const dup = state.items.find(i => !i.done && normKey(i.name) === key);
+    if (dup) {
+      dup.qty = round3(dup.qty + qty);
+      if (p.price != null) { dup.price = p.price; recordPrice(ensureHist(name), p.price, dup.unit); }
+      save(); render();
+      return { item: dup, merged: true };
+    }
+    const auto = classify(name);
+    const cat = p.cat && CAT_BY_ID[p.cat] ? p.cat : ((h && h.cat) || auto);
+    const price = p.price != null ? p.price : (h && h.price != null ? h.price : null);
+    const unit = p.unit || (h && h.unit) || '';
+    const it = { id: uid(), name, qty, unit, price, cat, note: p.note || '', done: false, t: Date.now() };
+    state.items.push(it);
+    const hh = ensureHist(name);
+    hh.name = name; hh.count++; hh.last = Date.now();
+    if (cat !== auto) hh.cat = cat;
+    if (p.price != null) recordPrice(hh, p.price, unit);
+    save(); render();
+    return { item: it, merged: false };
+  }
+  /* Lista inicial: solo añade lo que no esté ya pendiente en la lista */
+  function seedInitial() {
+    const have = new Set(state.items.filter(i => !i.done).map(i => normKey(i.name)));
+    let n = 0;
+    SEED_LIST.forEach(name => { const k = normKey(name); if (!have.has(k)) { addItem({ name }); have.add(k); n++; } });
+    return n;
+  }
+  function addFromText(text) {
+    const parts = splitList(text);
+    let added = 0, merged = 0, last = null;
+    for (const part of parts) {
+      const p = parseEntry(part);
+      if (!p.name) continue;
+      const r = addItem(p);
+      if (!r) continue;
+      r.merged ? merged++ : added++; last = r.item;
+    }
+    if (merged && !added && parts.length === 1) toast(`Ya estaba: ahora ${fmtNum(last.qty)} ${UNIT_LABEL[last.unit]}`.trim(), 'Deshacer', () => { last.qty = round3(last.qty - 1 > 0 ? last.qty - 1 : 1); save(); render(); });
+    else if (added + merged > 1) toast(`Añadidos ${added + merged} productos${merged ? ` (${merged} ya estaban)` : ''}`);
+  }
+
+  /* ------------------------------ Render de la lista ------------------------------ */
+  const lineTotal = it => (it.price != null ? it.price * it.qty : null);
+  function metaText(it) {
+    const parts = [];
+    if (it.unit || it.qty !== 1) parts.push(`${fmtNum(it.qty)} ${UNIT_LABEL[it.unit]}`);
+    if (it.price != null) parts.push(`${eur(it.price)}${it.unit ? '/' + UNIT_LABEL[it.unit] : ''}`);
+    if (it.note) parts.push(it.note);
+    return parts.join(' · ');
+  }
+  function itemHTML(it) {
+    const meta = metaText(it), tot = lineTotal(it);
+    return `<li class="item${it.done ? ' done' : ''}" data-id="${it.id}">
+      <label class="chk"><input type="checkbox" data-chk="${it.id}" ${it.done ? 'checked' : ''} aria-label="Marcar ${esc(it.name)}"></label>
+      <button class="body" data-act="edit" data-id="${it.id}"><span class="nm">${esc(it.name)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</button>
+      ${tot != null ? `<span class="tot">${eur(tot)}</span>` : ''}
+    </li>`;
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, 'es');
+  function render() {
+    renderList();
+    if (tab === 'hab') renderHab();
+    if (tab === 'set') renderSettings();
+  }
+  function renderList() {
+    const pend = state.items.filter(i => !i.done), done = state.items.filter(i => i.done);
+    const total = state.items.reduce((s, i) => s + (lineTotal(i) || 0), 0);
+    const noPrice = state.items.filter(i => i.price == null).length;
+    const carro = done.reduce((s, i) => s + (lineTotal(i) || 0), 0);
+    let sum = `<b>${pend.length}</b> por comprar · <b>${done.length}</b> en el carro`;
+    if (total > 0) sum += ` · Estimado <b>${eur(total)}</b>${noPrice ? ` <span title="Productos sin precio">(${noPrice} sin precio)</span>` : ''}`;
+    if (done.length && carro > 0) sum += ` · Carro ${eur(carro)}`;
+    $('#summary').innerHTML = state.items.length ? sum : 'Lista vacía';
+    $('#fill').style.width = state.items.length ? (100 * done.length / state.items.length) + '%' : '0%';
+
+    let html = '';
+    const seen = new Set();
+    for (const cid of state.catOrder) {
+      const arr = pend.filter(i => i.cat === cid).sort(byName);
+      if (!arr.length) continue;
+      arr.forEach(i => seen.add(i.id));
+      const sub = arr.reduce((s, i) => s + (lineTotal(i) || 0), 0);
+      const closed = state.collapsed[cid];
+      html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-group" data-cat="${cid}">
+        <span>${CAT_BY_ID[cid].icon}</span><span>${esc(CAT_BY_ID[cid].name)}</span><span class="n">${arr.length}</span>
+        ${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <ul class="items">${arr.map(itemHTML).join('')}</ul></section>`;
+    }
+    if (done.length) {
+      const closed = !state.doneOpen;
+      html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-done">
+        <span>🧺</span><span>En el carro</span><span class="n">${done.length}</span>${carro > 0 ? `<span class="sub">${eur(carro)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <ul class="items">${done.sort(byName).map(itemHTML).join('')}</ul></section>
+        <div style="display:flex;gap:8px"><button class="btn small" data-act="finish" style="flex:1">✅ Terminar compra</button><button class="btn small" data-act="clear-done" style="flex:1">Quitar comprados</button></div>`;
+    }
+    if (!state.items.length) {
+      html = `<div class="empty"><div class="big">🧺</div><p><b>Tu lista está vacía</b></p>
+        <p>Escribe un producto arriba, haz una foto de tu lista o ticket, escanea un código de barras, dicta por voz o pega varias líneas.</p></div>`;
+    }
+    $('#view-list').innerHTML = html;
+  }
+
+  /* ------------------------------ Habituales y compras anteriores ------------------------------ */
+  let habQ = '';
+  function renderHab() {
+    const v = $('#view-hab');
+    if (!v.dataset.built) {
+      v.innerHTML = `<input class="search" id="habQ" type="search" placeholder="Buscar en habituales…" autocomplete="off">
+        <div id="habList"></div><div id="purchases"></div>`;
+      v.dataset.built = '1';
+      $('#habQ').addEventListener('input', e => { habQ = e.target.value; renderHabList(); });
+    }
+    renderHabList();
+    renderPurchases();
+  }
+  function renderHabList() {
+    const q = norm(habQ);
+    const pending = new Set(state.items.filter(i => !i.done).map(i => normKey(i.name)));
+    const list = Object.entries(state.history)
+      .filter(([k, h]) => !q || k.includes(normKey(q)) || norm(h.name).includes(q))
+      .sort((a, b) => (b[1].count - a[1].count) || (b[1].last - a[1].last)).slice(0, 120);
+    const rows = list.map(([k, h]) => {
+      const cat = CAT_BY_ID[h.cat || classify(h.name)] || CAT_BY_ID.otros;
+      const on = pending.has(k);
+      return `<div class="line"><span>${cat.icon}</span><div class="grow">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : ''}</small></div>
+        <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
+        <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
+    }).join('');
+    $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
+  }
+  function renderPurchases() {
+    const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
+      <button class="pill-btn" data-act="repeat" data-id="${p.id}">Repetir</button></div>`).join('');
+    $('#purchases').innerHTML = `<div class="card"><h3>🧾 Compras anteriores</h3>${rows || '<p>Cuando termines una compra (botón “Terminar compra”) quedará guardada aquí, con su total, para repetirla otro día.</p>'}</div>`;
+  }
+
+  /* ------------------------------ Ajustes ------------------------------ */
+  let deferredPrompt = null;
+  const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; if (tab === 'set') renderSettings(); });
+  addEventListener('appinstalled', () => { deferredPrompt = null; if (tab === 'set') renderSettings(); });
+  function renderSettings() {
+    const s = state.settings;
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const install = isStandalone() ? '<p>✅ Ya estás usando la app instalada.</p>'
+      : deferredPrompt ? '<button class="btn primary" data-act="install">📲 Instalar en este dispositivo</button>'
+      : ios ? '<p>En iPhone/iPad: botón Compartir → “Añadir a pantalla de inicio”.</p>'
+      : '<p>Desde el menú del navegador (⋮) → “Instalar aplicación” o “Añadir a pantalla de inicio”.</p>';
+    const stores = STORES.map(st => `<label class="switch"><input type="checkbox" data-store="${st.id}" ${s.stores.includes(st.id) ? 'checked' : ''}> ${esc(st.name)}</label>`).join('');
+    const cats = state.catOrder.map((id, i) => `<div class="line"><span>${CAT_BY_ID[id].icon}</span><div class="grow">${esc(CAT_BY_ID[id].name)}</div>
+      <button class="pill-btn" data-act="cat-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button>
+      <button class="pill-btn" data-act="cat-down" data-i="${i}" ${i === state.catOrder.length - 1 ? 'disabled' : ''} aria-label="Bajar">↓</button></div>`).join('');
+    $('#view-set').innerHTML = `
+      <div class="card"><h3>📲 Instalación</h3>${install}</div>
+      <div class="card"><h3>🎨 Apariencia y pantalla</h3>
+        <label class="f"><span>Tema</span><select id="set-theme"><option value="auto">Automático</option><option value="light">Claro</option><option value="dark">Oscuro</option></select></label>
+        <label class="switch"><input type="checkbox" id="set-awake" ${s.keepAwake ? 'checked' : ''}> Mantener la pantalla encendida (modo súper)</label></div>
+      <div class="card"><h3>🔎 Tiendas para buscar precios</h3><p>Aparecen como atajos al editar un producto.</p>${stores}</div>
+      <div class="card"><h3>🧭 Orden de secciones</h3><p>Ordénalas como recorres tu supermercado.</p>${cats}</div>
+      <div class="card"><h3>📝 Lista inicial</h3><p>Tu lista de partida (${SEED_LIST.length} productos). Añade solo los que no estén ya en la lista.</p><button class="btn" data-act="seed">Añadir lista inicial</button></div>
+      <div class="card"><h3>💾 Copia de seguridad</h3>
+        <p>Tus datos viven solo en este dispositivo. Exporta un archivo para guardarlos o pasarlos a otro móvil.</p>
+        <div class="row2"><button class="btn" data-act="export">⬇️ Exportar</button><button class="btn" data-act="import">⬆️ Importar</button></div></div>
+      <div class="card"><h3>🗑️ Datos</h3><div class="row2"><button class="btn danger" data-act="wipe-prices">Borrar precios guardados</button><button class="btn danger" data-act="wipe-all">Borrar todo</button></div></div>
+      <div class="card"><h3>ℹ️ Cómo funciona</h3>
+        <p>Las secciones se asignan solas según el nombre; si te equivocas, cámbiala al editar y la app lo recordará.</p>
+        <p>Foto/OCR: lee texto impreso o ticket; la letra a mano suele fallar. Siempre revisas antes de añadir.</p>
+        <p>Precios: los que escribes se guardan con su historial. El código de barras consulta Open Food Facts / Open Prices (colaborativo, no cubre todo).</p></div>`;
+    $('#set-theme').value = s.theme;
+  }
+
+  /* ------------------------------ Hojas concretas ------------------------------ */
+  const catOptions = sel => state.catOrder.map(id => `<option value="${id}"${id === sel ? ' selected' : ''}>${CAT_BY_ID[id].icon} ${esc(CAT_BY_ID[id].name)}</option>`).join('');
+  const unitOptions = sel => UNITS.map(u => `<option value="${u}"${u === sel ? ' selected' : ''}>${UNIT_LABEL[u]}</option>`).join('');
+
+  function storeLinks(name) {
+    const q = encodeURIComponent(name);
+    const sel = STORES.filter(s => state.settings.stores.includes(s.id));
+    if (!sel.length) return '<p class="hint">Activa tiendas en Ajustes.</p>';
+    return `<div class="stores">${sel.map(s => `<a href="${esc(s.url(q))}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a>`).join('')}</div>
+      <p class="hint">Se abre la búsqueda en otra pestaña. Cuando veas el precio, apúntalo arriba y quedará guardado.</p>`;
+  }
+  function priceHint(it) {
+    const h = state.history[normKey(it.name)];
+    if (!h || !h.prices.length) return '';
+    const ps = h.prices.map(x => x.p), last = h.prices[h.prices.length - 1];
+    let t = `Último precio guardado: <b>${eur(last.p)}</b> (${fmtDate(last.d)})`;
+    if (ps.length > 1) t += ` · mín ${eur(Math.min(...ps))} · máx ${eur(Math.max(...ps))}`;
+    return `<p class="hint">${t}</p>`;
+  }
+  function editSheet(id) {
+    const it = state.items.find(i => i.id === id);
+    if (!it) return;
+    const body = `
+      <label class="f"><span>Producto</span><input id="e-name" value="${esc(it.name)}" autocomplete="off"></label>
+      <div class="row2">
+        <label class="f"><span>Cantidad</span><input id="e-qty" type="number" inputmode="decimal" step="any" min="0" value="${it.qty}"></label>
+        <label class="f"><span>Unidad</span><select id="e-unit">${unitOptions(it.unit)}</select></label>
+      </div>
+      <div class="row2">
+        <label class="f"><span>Precio (€ por ud / kg / l)</span><input id="e-price" type="number" inputmode="decimal" step="0.01" min="0" value="${it.price ?? ''}"></label>
+        <label class="f"><span>Sección</span><select id="e-cat">${catOptions(it.cat)}</select></label>
+      </div>
+      <label class="f"><span>Nota</span><input id="e-note" value="${esc(it.note)}" placeholder="marca, tamaño…" autocomplete="off"></label>
+      ${priceHint(it)}
+      <details class="prices"><summary>🔎 Buscar precio en la web</summary><div id="e-links">${storeLinks(it.name)}</div></details>`;
+    openSheet('Editar producto', body,
+      `<button class="btn danger" id="e-del">Eliminar</button><button class="btn primary" id="e-ok">Guardar</button>`);
+    $('#e-name').addEventListener('input', e => { $('#e-links').innerHTML = storeLinks(e.target.value.trim() || it.name); });
+    $('#e-ok').onclick = () => {
+      const name = cleanName($('#e-name').value);
+      if (!name) { $('#e-name').focus(); return; }
+      const qty = parseFloat($('#e-qty').value);
+      const pv = $('#e-price').value;
+      const oldCat = it.cat;
+      it.name = name;
+      it.qty = qty > 0 ? qty : 1;
+      it.unit = $('#e-unit').value;
+      it.price = pv !== '' && !isNaN(pv) ? Math.round(parseFloat(pv) * 100) / 100 : null;
+      it.cat = $('#e-cat').value;
+      it.note = $('#e-note').value.trim();
+      const h = ensureHist(name);
+      h.name = name;
+      if (it.cat !== classify(name)) h.cat = it.cat; else if (it.cat !== oldCat) h.cat = null;
+      if (it.price != null) recordPrice(h, it.price, it.unit);
+      save(); closeSheet(); render();
+    };
+    $('#e-del').onclick = () => { closeSheet(); undoable(`Eliminado “${it.name}”`, () => { state.items = state.items.filter(i => i.id !== id); }); };
+  }
+
+  function menuSheet() {
+    const keep = state.settings.keepAwake;
+    openSheet('Opciones', `<div class="menu-list">
+      <button class="btn" data-act="share">📤 Compartir lista</button>
+      <button class="btn" data-act="copy">📋 Copiar lista como texto</button>
+      <button class="btn" data-act="finish">✅ Terminar compra (guardar y vaciar el carro)</button>
+      <button class="btn" data-act="uncheck-all">↩️ Desmarcar todo</button>
+      <button class="btn" data-act="clear-done">🧺 Quitar comprados</button>
+      <button class="btn" data-act="keep-awake">${keep ? '🔆 Pantalla encendida: ACTIVADA' : '🔅 Mantener pantalla encendida'}</button>
+      <button class="btn danger" data-act="clear-all">🗑️ Vaciar toda la lista</button></div>`);
+  }
+  function pasteSheet() {
+    openSheet('Pegar lista', `<p class="hint">Una línea por producto (o separados por comas). Admite cantidades: “2 leche”, “1,5 kg patatas”.</p>
+      <label class="f"><span>Productos</span><textarea id="p-text" placeholder="Leche&#10;2 kg manzanas&#10;Pan de molde"></textarea></label>`,
+      `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="p-ok">Revisar y añadir</button>`);
+    $('#p-ok').onclick = () => {
+      const lines = splitList($('#p-text').value);
+      if (!lines.length) return;
+      review(lines.map(t => ({ text: t })), { title: 'Revisar productos' });
+    };
+    setTimeout(() => $('#p-text') && $('#p-text').focus(), 60);
+  }
+
+  /* Pantalla de revisión (pegar, foto, voz, compartir): nada se añade sin que lo veas */
+  function review(entries, opts = {}) {
+    const rows = entries.map(e => {
+      const p = parseEntry(e.text);
+      if (!p.name) return null;
+      return { text: e.text.replace(/\s*(?:\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i, ''), price: e.price != null ? e.price : p.price, cat: classify(p.name),
+        exists: state.items.some(i => !i.done && normKey(i.name) === normKey(p.name)) };
+    }).filter(Boolean);
+    if (!rows.length) { closeSheet(); toast('No he encontrado productos'); return; }
+    const body = (opts.note ? `<p class="hint">${esc(opts.note)}</p>` : '') + rows.map((r, i) => `
+      <div class="rv${r.exists ? ' off' : ''}" data-i="${i}">
+        <div class="rv-top"><input type="checkbox" ${r.exists ? '' : 'checked'} aria-label="Incluir"><input type="text" value="${esc(r.text)}" aria-label="Producto"></div>
+        <div class="rv-bot"><select aria-label="Sección">${catOptions(r.cat)}</select>
+          <input type="number" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio"></div>
+        ${r.exists ? '<div class="tag">Ya está en la lista: se sumaría la cantidad</div>' : ''}
+      </div>`).join('');
+    const foot = `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="rv-ok">Añadir</button>`;
+    openSheet(opts.title || 'Revisar productos', body, foot);
+    const upd = () => {
+      const n = $$('.rv', dlg).filter(d => d.querySelector('input[type=checkbox]').checked).length;
+      $('#rv-ok').textContent = n ? `Añadir ${n}` : 'Añadir'; $('#rv-ok').disabled = !n;
+      $$('.rv', dlg).forEach(d => d.classList.toggle('off', !d.querySelector('input[type=checkbox]').checked));
+    };
+    $$('.rv', dlg).forEach(d => {
+      const [chk, txt] = $$('input', d).slice(0, 2);
+      const sel = $('select', d);
+      chk.addEventListener('change', upd);
+      sel.addEventListener('change', () => { sel.dataset.t = '1'; });
+      txt.addEventListener('change', () => { if (!sel.dataset.t) sel.value = classify(parseEntry(txt.value).name); });
+    });
+    upd();
+    const collect = () => $$('.rv', dlg).filter(d => d.querySelector('input[type=checkbox]').checked).map(d => {
+      const ins = $$('input', d);
+      const p = parseEntry(ins[1].value);
+      const pv = ins[2].value;
+      return { ...p, cat: $('select', d).value, price: pv !== '' && !isNaN(pv) ? Math.round(parseFloat(pv) * 100) / 100 : p.price };
+    }).filter(p => p.name);
+    $('#rv-ok').onclick = () => {
+      const list = collect(); closeSheet();
+      let a = 0, m = 0;
+      list.forEach(p => { const r = addItem(p); if (r) r.merged ? m++ : a++; });
+      toast(`Añadidos ${a}${m ? ` · ${m} sumados a los que ya estaban` : ''}`);
+    };
+  }
+
+  /* ------------------------------ Ticket: precios · artículos · comprobar compra ------------------------------ */
+  const STOP = new Set(['del', 'los', 'las', 'con', 'para', 'pack', 'uds', 'unidad', 'unidades', 'grande', 'pequeno', 'mediano', 'kilo', 'kilos', 'litro', 'litros', 'gramos']);
+  const toks = s => norm(s).split(' ').filter(t => t.length >= 3 && !STOP.has(t));
+  /* Parecido entre un producto de la lista y una línea del ticket (0 a 1): fracción de palabras del producto que salen en la línea */
+  function matchScore(itemName, lineName) {
+    const it = toks(itemName);
+    if (!it.length) return 0;
+    const line = new Set();
+    toks(lineName).forEach(t => variants(t).forEach(v => line.add(v)));
+    let hit = 0;
+    it.forEach(t => { if ([...variants(t)].some(v => line.has(v))) hit++; });
+    return hit / it.length;
+  }
+  function bestItem(lineName, pool) {
+    let best = null, bs = 0;
+    pool.forEach(it => { const s = matchScore(it.name, lineName); if (s > bs) { bs = s; best = it; } });
+    return bs >= 0.6 ? best : null;
+  }
+
+  function ticketSheet(entries) {
+    const rows = entries.map(e => {
+      const p = parseEntry(e.text);
+      return p.name ? { text: e.text.replace(/\s*(?:\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i, ''), price: e.price != null ? e.price : p.price, cat: classify(p.name) } : null;
+    }).filter(Boolean);
+    if (!rows.length) { closeSheet(); toast('No he encontrado productos en el ticket'); return; }
+    const body = `<p class="hint">Revisa las líneas: corrige nombres o precios y desmarca lo que no sea un producto.</p>` + rows.map(r => `
+      <div class="rv"><div class="rv-top"><input type="checkbox" checked aria-label="Incluir"><input type="text" value="${esc(r.text)}" aria-label="Producto"></div>
+        <div class="rv-bot"><select aria-label="Sección">${catOptions(r.cat)}</select>
+        <input type="number" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio"></div></div>`).join('') + `
+      <div class="card" style="margin-top:12px"><h3>¿Qué hago con este ticket?</h3>
+        <label class="switch"><input type="checkbox" id="tk-prices" checked> 💶 Actualizar precios</label>
+        <label class="switch"><input type="checkbox" id="tk-art" checked> ➕ Guardar artículos nuevos en mis habituales</label>
+        <label class="switch"><input type="checkbox" id="tk-check" checked> ✅ Comprobar que he comprado todo lo de la lista</label></div>`;
+    openSheet('Ticket de compra', body, `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="tk-ok">Procesar ticket</button>`);
+    $('#tk-ok').onclick = () => {
+      const lines = $$('.rv', dlg).filter(d => d.querySelector('input[type=checkbox]').checked).map(d => {
+        const ins = $$('input', d), p = parseEntry(ins[1].value), pv = ins[2].value;
+        return { name: p.name, cat: $('select', d).value, price: pv !== '' && !isNaN(pv) ? Math.round(parseFloat(pv) * 100) / 100 : p.price };
+      }).filter(l => l.name);
+      processTicket(lines, { prices: $('#tk-prices').checked, articles: $('#tk-art').checked, check: $('#tk-check').checked });
+    };
+  }
+
+  function processTicket(lines, opt) {
+    let priced = 0, created = 0;
+    for (const l of lines) {
+      const key = normKey(l.name);
+      let h = state.history[key];
+      if (!h && opt.articles) {
+        h = ensureHist(l.name); h.name = l.name; h.count = 1; h.last = Date.now(); created++;
+        if (l.cat !== classify(l.name)) h.cat = l.cat;
+      }
+      if (opt.prices && l.price != null) {
+        let done = false;
+        if (h) { recordPrice(h, l.price, h.unit); done = true; }
+        const it = bestItem(l.name, state.items);              // el producto de tu lista al que corresponde la línea
+        if (it) {
+          const ih = ensureHist(it.name); ih.name = ih.name || it.name;
+          if (ih !== h) recordPrice(ih, it.unit ? l.price : Math.round(l.price / it.qty * 100) / 100, it.unit);
+          if (!it.unit) it.price = Math.round(l.price / it.qty * 100) / 100;
+          done = true;
+        }
+        if (done) priced++;
+      }
+    }
+    save(); render();
+    if (opt.check) { checkSheet(lines); return; }
+    closeSheet();
+    toast(`Precios actualizados: ${priced} · Artículos nuevos: ${created}`, null, null, 5000);
+  }
+
+  function checkSheet(lines) {
+    if (!state.items.length) { closeSheet(); toast('Tu lista está vacía: no hay nada que comprobar'); return; }
+    const used = new Set();
+    const res = state.items.map(it => {
+      let best = -1, bs = 0;
+      lines.forEach((l, i) => { const s = matchScore(it.name, l.name); if (s > bs) { bs = s; best = i; } });
+      if (bs >= 0.6) { used.add(best); return { it, line: lines[best] }; }
+      return { it, line: null };
+    });
+    const found = res.filter(r => r.line), missing = res.filter(r => !r.line);
+    const extra = lines.filter((_, i) => !used.has(i));
+    const row = (r, on) => `<div class="line"><div class="grow">${esc(r.it.name)}${r.line ? `<br><small>Ticket: ${esc(r.line.name)}${r.line.price != null ? ' · ' + eur(r.line.price) : ''}</small>` : (r.it.done ? '<br><small style="color:var(--warn)">Lo tenías en el carro pero no sale en el ticket</small>' : '')}</div>
+      <label class="chk" style="width:44px"><input type="checkbox" data-ck="${r.it.id}" ${on ? 'checked' : ''} aria-label="Comprado: ${esc(r.it.name)}"></label></div>`;
+    const body = `<p class="hint"><b>${found.length}</b> de <b>${res.length}</b> productos de tu lista aparecen en el ticket${missing.length ? ` · faltan <b>${missing.length}</b>` : ' · ¡lo has comprado todo!'}.</p>
+      ${missing.length ? `<div class="card"><h3>❌ No aparecen en el ticket (${missing.length})</h3><p>Marca los que sí compraste aunque el ticket no los reconozca.</p>${missing.map(r => row(r, r.it.done)).join('')}</div>` : ''}
+      ${found.length ? `<div class="card"><h3>✅ Comprados (${found.length})</h3>${found.map(r => row(r, true)).join('')}</div>` : ''}
+      ${extra.length ? `<div class="card"><h3>🧾 Extras fuera de la lista (${extra.length})</h3><p>${extra.map(l => esc(l.name)).join(', ')}</p></div>` : ''}`;
+    openSheet('Comprobar la compra', body, `<button class="btn" data-act="sheet-close">Cerrar sin cambios</button><button class="btn primary" id="ck-ok">Aplicar</button>`);
+    $('#ck-ok').onclick = () => {
+      let marked = 0;
+      $$('[data-ck]', dlg).forEach(c => { const it = state.items.find(i => i.id === c.dataset.ck); if (it) { if (c.checked && !it.done) marked++; it.done = c.checked; } });
+      save(); closeSheet(); render();
+      const left = state.items.filter(i => !i.done).length;
+      toast(`${marked} marcados como comprados · ${left ? `quedan ${left} por comprar` : 'no queda nada por comprar'}`, null, null, 5000);
+    };
+  }
+
+  /* ------------------------------ Compartir, copiar, copias ------------------------------ */
+  function listText() {
+    const pend = state.items.filter(i => !i.done);
+    let out = `🛒 Lista de la compra (${pend.length})\n`;
+    for (const cid of state.catOrder) {
+      const arr = pend.filter(i => i.cat === cid).sort(byName);
+      if (!arr.length) continue;
+      out += `\n${CAT_BY_ID[cid].icon} ${CAT_BY_ID[cid].name}\n`;
+      arr.forEach(i => { out += `☐ ${(i.unit || i.qty !== 1) ? fmtNum(i.qty) + (i.unit ? ' ' + UNIT_LABEL[i.unit] : '') + ' ' : ''}${i.name}\n`; });
+    }
+    const total = pend.reduce((s, i) => s + (lineTotal(i) || 0), 0);
+    if (total > 0) out += `\nEstimado: ${eur(total)}`;
+    return out.trim();
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (_) {
+      try { const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); return ok; } catch (__) { return false; }
+    }
+  }
+  async function shareList() {
+    const text = listText();
+    if (navigator.share) { try { await navigator.share({ title: 'Lista de la compra', text }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+    toast((await copyText(text)) ? 'Lista copiada al portapapeles' : 'No se pudo copiar');
+  }
+  function exportData() {
+    const blob = new Blob([JSON.stringify({ app: 'listacompra', exported: new Date().toISOString(), data: state }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `listacompra-${todayISO()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Copia exportada');
+  }
+  $('#fileImport').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      const data = normalizeState(j.data || j);
+      if (!(j.data || j.items)) throw new Error('formato');
+      const ok = await confirmSheet('Importar copia', `Se reemplazarán los datos actuales por la copia (${data.items.length} productos, ${Object.keys(data.history).length} habituales).`, 'Importar');
+      if (!ok) return;
+      state = data; save(); applyTheme(); render(); toast('Copia importada');
+    } catch (_) { toast('Ese archivo no es una copia válida'); }
+  });
+
+  /* ------------------------------ Acciones ------------------------------ */
+  let tab = 'list';
+  function showTab(t) {
+    tab = t;
+    ['list', 'hab', 'set'].forEach(n => { $('#view-' + n).hidden = n !== t; });
+    $$('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+    const isList = t === 'list';
+    $('#addbar').hidden = !isList; $('#tools').hidden = !isList; $('#summary').hidden = !isList; $('.bar').hidden = !isList;
+    if (!isList) $('#sugg').hidden = true;
+    render(); window.scrollTo(0, 0);
+  }
+
+  const actions = {
+    'sheet-close': () => closeSheet(),
+    menu: () => menuSheet(),
+    add: () => { const inp = $('#addInput'); const v = inp.value.trim(); if (v) { addFromText(v); inp.value = ''; renderSugg(); } inp.focus(); },
+    tab: b => showTab(b.dataset.tab),
+    edit: b => editSheet(b.dataset.id),
+    'toggle-group': b => { state.collapsed[b.dataset.cat] = !state.collapsed[b.dataset.cat]; save(); render(); },
+    'toggle-done': () => { state.doneOpen = !state.doneOpen; save(); render(); },
+    paste: () => pasteSheet(),
+    photo: () => window.Tools ? Tools.photo() : toast('Cargando…'),
+    scan: () => window.Tools ? Tools.scan() : toast('Cargando…'),
+    voice: () => window.Tools ? Tools.voice() : toast('Cargando…'),
+    share: () => { closeSheet(); shareList(); },
+    copy: async () => { closeSheet(); toast((await copyText(listText())) ? 'Lista copiada al portapapeles' : 'No se pudo copiar'); },
+    'uncheck-all': () => { closeSheet(); if (!state.items.some(i => i.done)) return; undoable('Todo desmarcado', () => state.items.forEach(i => { i.done = false; })); },
+    'clear-done': () => { closeSheet(); if (!state.items.some(i => i.done)) return; undoable('Comprados quitados', () => { state.items = state.items.filter(i => !i.done); }); },
+    'clear-all': async () => {
+      closeSheet();
+      if (!state.items.length) return;
+      if (await confirmSheet('Vaciar lista', `Se quitarán los ${state.items.length} productos de la lista (los habituales se conservan).`, 'Vaciar', true)) undoable('Lista vaciada', () => { state.items = []; });
+    },
+    finish: () => {
+      closeSheet();
+      const done = state.items.filter(i => i.done);
+      if (!done.length) { toast('Marca primero lo que has metido en el carro'); return; }
+      const total = done.reduce((s, i) => s + (lineTotal(i) || 0), 0);
+      undoable(`Compra guardada${total > 0 ? ' · ' + eur(total) : ''}`, () => {
+        state.purchases.unshift({ id: uid(), date: todayISO(), total: Math.round(total * 100) / 100,
+          items: done.map(({ name, qty, unit, price, cat }) => ({ name, qty, unit, price, cat })) });
+        state.purchases = state.purchases.slice(0, 40);
+        state.items = state.items.filter(i => !i.done);
+      });
+    },
+    'keep-awake': () => { state.settings.keepAwake = !state.settings.keepAwake; save(); applyWake(); closeSheet(); toast(state.settings.keepAwake ? 'La pantalla no se apagará' : 'Pantalla normal'); },
+    'hab-add': b => { const h = state.history[b.dataset.key]; if (!h) return; const r = addItem({ name: h.name, cat: h.cat || undefined, price: h.price, unit: h.unit }); if (r && r.merged) toast('Ya estaba en la lista'); },
+    'hab-del': b => { delete state.history[b.dataset.key]; save(); render(); },
+    repeat: b => {
+      const p = state.purchases.find(x => x.id === b.dataset.id); if (!p) return;
+      let n = 0; p.items.forEach(i => { if (addItem({ name: i.name, qty: i.qty, unit: i.unit, price: i.price, cat: i.cat })) n++; });
+      toast(`Añadidos ${n} productos a la lista`); showTab('list');
+    },
+    'cat-up': b => moveCat(+b.dataset.i, -1),
+    'cat-down': b => moveCat(+b.dataset.i, 1),
+    seed: () => { const n = seedInitial(); showTab('list'); toast(n ? `Añadidos ${n} productos de la lista inicial` : 'Todos los de la lista inicial ya están en tu lista'); },
+    export: () => exportData(),
+    import: () => $('#fileImport').click(),
+    install: async () => { if (!deferredPrompt) return; deferredPrompt.prompt(); try { await deferredPrompt.userChoice; } catch (_) { } deferredPrompt = null; renderSettings(); },
+    'wipe-prices': async () => {
+      if (await confirmSheet('Borrar precios', 'Se borrarán los precios guardados de los productos y del historial.', 'Borrar', true))
+        undoable('Precios borrados', () => { state.items.forEach(i => { i.price = null; }); Object.values(state.history).forEach(h => { h.price = null; h.prices = []; }); });
+    },
+    'wipe-all': async () => {
+      if (await confirmSheet('Borrar todo', 'Se borrarán la lista, los habituales, las compras y los ajustes de este dispositivo.', 'Borrar todo', true))
+        undoable('Todo borrado', () => { state = freshState(); applyTheme(); });
+    }
+  };
+  function moveCat(i, d) {
+    const j = i + d; if (j < 0 || j >= state.catOrder.length) return;
+    [state.catOrder[i], state.catOrder[j]] = [state.catOrder[j], state.catOrder[i]]; save(); render();
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const fn = actions[b.dataset.act];
+    if (fn) fn(b);
+  });
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.matches('[data-chk]')) {
+      const it = state.items.find(i => i.id === t.dataset.chk);
+      if (it) { it.done = t.checked; save(); render(); }
+    } else if (t.id === 'set-theme') { state.settings.theme = t.value; save(); applyTheme(); }
+    else if (t.id === 'set-awake') { state.settings.keepAwake = t.checked; save(); applyWake(); }
+    else if (t.matches('[data-store]')) {
+      const set = new Set(state.settings.stores);
+      t.checked ? set.add(t.dataset.store) : set.delete(t.dataset.store);
+      state.settings.stores = STORES.map(s => s.id).filter(id => set.has(id)); save();
+    }
+  });
+
+  /* ------------------------------ Entrada y sugerencias ------------------------------ */
+  const addInput = $('#addInput');
+  function renderSugg() {
+    const box = $('#sugg');
+    const raw = addInput.value;
+    if (!raw.trim() || /[\n;]|(?<!\d),(?!\d)/.test(raw)) { box.hidden = true; return; }
+    const q = norm(parseEntry(raw).name || raw);
+    if (!q) { box.hidden = true; return; }
+    const pending = new Set(state.items.filter(i => !i.done).map(i => normKey(i.name)));
+    const seen = new Set(), out = [];
+    const push = (name, hist) => { const k = normKey(name); if (seen.has(k) || pending.has(k) || norm(name) === q) return; seen.add(k); out.push({ name, hist }); };
+    Object.values(state.history).sort((a, b) => b.count - a.count).forEach(h => { if (norm(h.name).includes(q)) push(h.name, true); });
+    COMMON.forEach(n => { if (norm(n).startsWith(q)) push(n, false); });
+    box.innerHTML = out.slice(0, 6).map(o => `<button type="button" data-sug="${esc(o.name)}">${o.hist ? '⭐ ' : ''}${esc(o.name)}</button>`).join('');
+    box.hidden = !out.length;
+  }
+  addInput.addEventListener('input', renderSugg);
+  addInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); actions.add(); } });
+  $('#sugg').addEventListener('click', e => {
+    const b = e.target.closest('[data-sug]'); if (!b) return;
+    const p = parseEntry(addInput.value);
+    addItem({ name: b.dataset.sug, qty: p.qty, unit: p.unit }); addInput.value = ''; renderSugg(); addInput.focus();
+  });
+
+  /* ------------------------------ Tema y pantalla ------------------------------ */
+  function applyTheme() {
+    document.documentElement.dataset.theme = state.settings.theme === 'light' ? 'light' : state.settings.theme;
+    requestAnimationFrame(() => {
+      const m = document.querySelector('meta[name=theme-color]');
+      if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#2f7d4f';
+    });
+  }
+  let wl = null;
+  async function applyWake() {
+    try {
+      if (state.settings.keepAwake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+        if (!wl) { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); }
+      } else if (wl) { await wl.release(); wl = null; }
+    } catch (_) { /* no disponible */ }
+  }
+  document.addEventListener('visibilitychange', applyWake);
+
+  /* ------------------------------ Arranque ------------------------------ */
+  function handleLaunch() {
+    const p = new URLSearchParams(location.search);
+    let acted = false;
+    if (p.get('add')) { addInput.focus(); acted = true; }
+    if (p.get('scan')) { setTimeout(() => window.Tools && Tools.scan(), 400); acted = true; }
+    if (p.get('photo')) { setTimeout(() => window.Tools && Tools.photo(), 400); acted = true; }
+    const shared = [p.get('title'), p.get('text'), p.get('url')].filter(Boolean).join('\n');
+    if (shared) {
+      const lines = splitList(shared).filter(l => !/^https?:\/\//i.test(l));
+      if (lines.length) setTimeout(() => review(lines.map(t => ({ text: t })), { title: 'Lista compartida' }), 300);
+      acted = true;
+    }
+    if (acted || p.has('source')) { try { history.replaceState(null, '', location.pathname); } catch (_) { } }
+  }
+
+  window.App = { toast, openSheet, closeSheet, review, ticket: ticketSheet, addItem, classify, parseEntry, splitList, esc, eur, catOptions, confirmSheet,
+    getBarcode: c => state.barcodes[c] || null,
+    setBarcode: (c, name, cat) => { state.barcodes[c] = { name, cat }; save(); },
+    lastPrice: name => { const h = state.history[normKey(name)]; return h && h.price != null ? h.price : null; },
+    _state: () => state };
+
+  applyTheme(); applyWake();
+  if (firstRun) { seedInitial(); saveNow(); }
+  render(); handleLaunch();
+})();

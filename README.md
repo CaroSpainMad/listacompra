@@ -1,0 +1,42 @@
+# Lista de la compra (PWA)
+
+App web instalable para la lista de la compra. Funciona sin conexión y guarda los datos en el propio dispositivo.
+
+## Qué hace
+
+- Alta manual con cantidades y unidades ("2 kg manzanas", "1,5 l leche", "leche x2", "pan 1,20 €").
+- Lista inicial de 45 productos que se carga la primera vez que se abre la app (se puede volver a añadir desde Ajustes; editable en `SEED_LIST`, en `data.js`).
+- Clasificación automática por secciones del supermercado (editable; la app recuerda tus correcciones).
+- Alta por foto con OCR (listas impresas), por código de barras, por voz y pegando texto. Todo pasa por una pantalla de revisión antes de entrar en la lista.
+- Foto de ticket (OCR) para tres cosas, a elegir: actualizar precios, guardar artículos nuevos en habituales y comprobar que has comprado todo lo de la lista (marca lo comprado, señala lo que falta y los extras fuera de lista).
+- Precios por producto con historial, total estimado y total del carro.
+- Atajos para buscar el precio en la web (Google Shopping, Mercadona, Carrefour, Dia, Alcampo, Ahorramás, Eroski, Lidl).
+- Habituales, compras anteriores (con "Repetir"), compartir lista como texto, copia de seguridad en JSON.
+- Orden de secciones configurable, tema claro/oscuro, modo "pantalla encendida".
+- Acepta "Compartir" desde otras apps (por ejemplo, una lista pegada desde WhatsApp) cuando está instalada en Android.
+
+## Archivos
+
+| Archivo | Para qué |
+|---|---|
+| `index.html` | Estructura de la app |
+| `styles.css` | Estilos |
+| `data.js` | Categorías, diccionario de productos, tiendas |
+| `app.js` | Lógica principal (lista, edición, historial, ajustes) |
+| `tools.js` | OCR, código de barras y voz |
+| `sw.js` | Service worker (modo sin conexión) |
+| `manifest.webmanifest` | Datos de instalación |
+| `icons/` | Iconos |
+
+## Publicar en GitHub Pages
+
+Settings → Pages → Source: "Deploy from a branch" → Branch: `main`, carpeta `/ (root)`.
+La app queda en `https://carospainmad.github.io/listacompra/`.
+
+## Notas técnicas
+
+- Los datos están en `localStorage` (`listacompra:v1`). No hay sincronización entre dispositivos: usa Exportar/Importar en Ajustes.
+- OCR: Tesseract.js (se descarga de jsdelivr al primer uso y queda en caché).
+- Código de barras: `BarcodeDetector` (Chrome/Android). Nombre desde Open Food Facts; precios desde Open Prices (colaborativos, cobertura limitada).
+- Para actualizar la app instalada tras un cambio, sube la constante `VERSION` de `sw.js`.
+- Para añadir palabras al clasificador, edita `KEYWORDS` en `data.js`.

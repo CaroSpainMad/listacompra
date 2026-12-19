@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lista de la compra</title>
+<meta name="description" content="Lista de la compra instalable: categorías automáticas, fotos con OCR, código de barras, precios y totales.">
+<meta name="theme-color" content="#2f7d4f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="48x48" href="icons/favicon-48.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Compra">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-row">
+    <h1>🛒 Lista de la compra</h1>
+    <button class="icon-btn" data-act="menu" aria-label="Más opciones">⋮</button>
+  </div>
+  <div id="summary" class="summary" aria-live="polite"></div>
+  <div class="bar" aria-hidden="true"><i id="fill"></i></div>
+  <div class="addbar" id="addbar">
+    <input id="addInput" type="text" inputmode="text" enterkeyhint="done" autocomplete="off" autocapitalize="sentences"
+           placeholder="Añadir: leche, 2 kg manzanas, pan…" aria-label="Añadir producto">
+    <button class="icon-btn primary" data-act="add" aria-label="Añadir">＋</button>
+  </div>
+  <div class="tools" id="tools">
+    <button class="chip-btn" data-act="photo">📷 Foto</button>
+    <button class="chip-btn" data-act="scan">🔳 Código</button>
+    <button class="chip-btn" data-act="voice">🎤 Voz</button>
+    <button class="chip-btn" data-act="paste">📋 Pegar</button>
+  </div>
+  <div class="sugg" id="sugg" hidden></div>
+</header>
+
+<main id="main">
+  <section id="view-list" class="view"></section>
+  <section id="view-hab" class="view" hidden></section>
+  <section id="view-set" class="view" hidden></section>
+</main>
+
+<nav class="tabs" aria-label="Secciones">
+  <button class="tab on" data-act="tab" data-tab="list"><span>🧾</span>Lista</button>
+  <button class="tab" data-act="tab" data-tab="hab"><span>⭐</span>Habituales</button>
+  <button class="tab" data-act="tab" data-tab="set"><span>⚙️</span>Ajustes</button>
+</nav>
+
+<dialog id="sheet" class="sheet" aria-modal="true"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<input type="file" id="fileImport" accept="application/json,.json" hidden>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script src="tools.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').then(reg => {
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller && window.App) {
+              App.toast('Hay una versión nueva', 'Actualizar', () => location.reload(), 12000);
+            }
+          });
+        });
+      }).catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>
