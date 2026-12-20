@@ -51,3 +51,7 @@ Cada producto de la lista tiene un botón 🔎: abre enlaces a las tiendas que e
 ## Orden
 
 La lista se puede ordenar **por secciones** o **A-Z** (en A-Z cada producto lleva el icono de su sección). Los habituales, por **más usados**, **A-Z** o **secciones**. La elección se guarda en el dispositivo.
+
+## Búsqueda de precios de habituales
+
+En Habituales cada producto tiene un 🔎 (enlaces a tus tiendas y campo de precio). Para varios a la vez: marca casillas una a una, «Todos», «Sin precio» o una sección entera (en orden Secciones) y pulsa «🔎 Buscar precios (N)». Se abre una cola: producto 1 de N con sus enlaces de tienda, escribes el precio y «Guardar y siguiente» (o «Saltar»). Al terminar se resume cuántos se guardaron. El precio se guarda también en la lista abierta si el producto está en ella.

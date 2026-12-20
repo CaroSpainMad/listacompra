@@ -274,6 +274,7 @@
 
   /* ------------------------------ Habituales y compras anteriores ------------------------------ */
   let habQ = '';
+  let habSel = new Set(), habVisible = [], habCatKeys = {};
   function renderHab() {
     const v = $('#view-hab');
     if (!v.dataset.built) {
@@ -281,6 +282,14 @@
         <div id="habSort"></div><div id="habList"></div><div id="purchases"></div>`;
       v.dataset.built = '1';
       $('#habQ').addEventListener('input', e => { habQ = e.target.value; renderHabList(); });
+      $('#habList').addEventListener('change', e => {
+        const t = e.target;
+        if (t.dataset.sel !== undefined) { t.checked ? habSel.add(t.dataset.sel) : habSel.delete(t.dataset.sel); renderHabList(); }
+        else if (t.dataset.selcat !== undefined) { (habCatKeys[t.dataset.selcat] || []).forEach(k => t.checked ? habSel.add(k) : habSel.delete(k)); renderHabList(); }
+      });
+      $('#habSort').addEventListener('change', e => {
+        if (e.target.id === 'habAll') { habVisible.forEach(k => e.target.checked ? habSel.add(k) : habSel.delete(k)); renderHabList(); }
+      });
     }
     renderHabList();
     renderPurchases();
@@ -289,24 +298,75 @@
     const q = norm(habQ);
     const pending = new Set(state.items.filter(i => !i.done).map(i => normKey(i.name)));
     const mode = state.settings.sortHab;
-    $('#habSort').innerHTML = sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']]);
     const catOf = h => h.cat || classify(h.name);
     const byAZ = (a, b) => a[1].name.localeCompare(b[1].name, 'es');
     let list = Object.entries(state.history).filter(([k, h]) => !q || k.includes(normKey(q)) || norm(h.name).includes(q));
     if (mode === 'freq') list = list.sort((a, b) => (b[1].count - a[1].count) || (b[1].last - a[1].last)).slice(0, 120);
     else if (mode === 'az') list = list.sort(byAZ);
     else list = list.sort((a, b) => (state.catOrder.indexOf(catOf(a[1])) - state.catOrder.indexOf(catOf(b[1]))) || byAZ(a, b));
+    habVisible = list.map(([k]) => k);
+    for (const k of [...habSel]) if (!state.history[k]) habSel.delete(k);
+    habCatKeys = {};
+    list.forEach(([k, h]) => (habCatKeys[catOf(h)] = habCatKeys[catOf(h)] || []).push(k));
+    const nSel = habSel.size, allSel = habVisible.length > 0 && habVisible.every(k => habSel.has(k));
+    const noPrice = habVisible.filter(k => state.history[k].price == null).length;
+    $('#habSort').innerHTML = sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']])
+      + `<div class="selbar"><label class="sel-all"><input type="checkbox" id="habAll" ${allSel ? 'checked' : ''} aria-label="Seleccionar todos los productos visibles"> Todos (${habVisible.length})</label>
+        <button class="pill-btn" data-act="hab-sel-np" ${noPrice ? '' : 'disabled'}>Sin precio (${noPrice})</button>
+        ${nSel ? '<button class="pill-btn" data-act="hab-sel-clear">Quitar selección</button>' : ''}
+        <button class="btn small primary" data-act="hab-search" ${nSel ? '' : 'disabled'}>🔎 Buscar precios${nSel ? ` (${nSel})` : ''}</button></div>`;
+    const allBox = $('#habAll'); if (allBox) allBox.indeterminate = nSel > 0 && !allSel;
     let lastCat = null;
     const rows = list.map(([k, h]) => {
       const cat = CAT_BY_ID[catOf(h)] || CAT_BY_ID.otros;
       const on = pending.has(k);
-      const head = mode === 'cat' && cat.id !== lastCat ? (lastCat = cat.id, `<h4 class="cat-h">${cat.icon} ${esc(cat.name)}</h4>`) : '';
-      return `${head}<div class="line"><span>${cat.icon}</span><button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
+      const head = mode === 'cat' && cat.id !== lastCat ? (lastCat = cat.id, `<h4 class="cat-h"><label><input type="checkbox" data-selcat="${cat.id}" ${(habCatKeys[cat.id] || []).every(x => habSel.has(x)) ? 'checked' : ''} aria-label="Seleccionar toda la sección ${esc(cat.name)}"> ${cat.icon} ${esc(cat.name)}</label></h4>`) : '';
+      return `${head}<div class="line"><label class="hsel"><input type="checkbox" data-sel="${esc(k)}" ${habSel.has(k) ? 'checked' : ''} aria-label="Seleccionar ${esc(h.name)}"></label>${mode === 'cat' ? '' : `<span>${cat.icon}</span>`}<button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
+        <button class="pill-btn" data-act="hab-shop" data-key="${esc(k)}" aria-label="Buscar precio de ${esc(h.name)} en tiendas" title="Buscar precio">🔎</button>
         <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
         <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
     }).join('');
     $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
   }
+  /* Búsqueda de precios de habituales: uno solo o una cola con varios («Guardar y siguiente») */
+  function habPriceSheet(keys, idx = 0, stats = { saved: 0, skipped: 0 }) {
+    keys = keys.filter(k => state.history[k]);
+    if (idx >= keys.length) {
+      closeSheet(); render();
+      if (keys.length > 1) { habSel.clear(); renderHabList(); toast(`Precios guardados: ${stats.saved}${stats.skipped ? ` · saltados: ${stats.skipped}` : ''}`, null, null, 5000); }
+      return;
+    }
+    const key = keys[idx], h = state.history[key], many = keys.length > 1, last = idx === keys.length - 1;
+    openSheet(many ? `🔎 Precios · ${idx + 1} de ${keys.length}` : `🔎 ${h.name}`, `
+      ${many ? `<div class="bar" style="margin:0 0 10px"><i style="width:${100 * idx / keys.length}%"></i></div><p><b style="font-size:1.1rem">${esc(h.name)}</b></p>` : ''}
+      ${priceHint({ name: h.name })}${storeLinks(h.name)}
+      <div class="row2">
+        <label class="f"><span>Precio encontrado (€)</span><input id="q-price" type="number" inputmode="decimal" step="0.01" min="0" value="${h.price ?? ''}" placeholder="0,00"></label>
+        <label class="f"><span>Por</span><select id="q-unit">${unitOptions(h.unit || '')}</select></label>
+      </div>`,
+      many ? `<button class="btn" id="q-skip">Saltar</button><button class="btn primary" id="q-ok">${last ? 'Guardar y terminar' : 'Guardar y siguiente'}</button>`
+           : `<button class="btn" data-act="sheet-close">Cerrar</button><button class="btn primary" id="q-ok">Guardar precio</button>`);
+    const next = () => habPriceSheet(keys, idx + 1, stats);
+    if (many) $('#q-skip').onclick = () => { stats.skipped++; next(); };
+    $('#q-ok').onclick = () => {
+      const pv = $('#q-price').value, unit = $('#q-unit').value;
+      if (pv === '' || isNaN(pv)) { if (many) { stats.skipped++; next(); } else closeSheet(); return; }
+      const price = round2(parseFloat(pv)), upd = setHabPrice(key, price, unit);
+      stats.saved++; save();
+      if (many) { next(); return; }
+      closeSheet(); render();
+      toast(`Precio de «${h.name}» guardado: ${eur(price)}${upd ? ' · también en la lista' : ''}`);
+    };
+  }
+  function setHabPrice(key, price, unit) {
+    const h = state.history[key];
+    if (!h) return 0;
+    h.unit = unit; recordPrice(h, price, unit);
+    let upd = 0;
+    state.items.forEach(i => { if (normKey(i.name) === key && (i.unit || '') === unit) { i.price = price; upd++; } });
+    return upd;
+  }
+
   function habSheet(key) {
     const h = state.history[key];
     if (!h) return;
@@ -877,6 +937,10 @@
     tab: b => showTab(b.dataset.tab),
     edit: b => editSheet(b.dataset.id),
     'sort-list': b => { state.settings.sortList = b.dataset.v; save(); render(); },
+    'hab-shop': b => habPriceSheet([b.dataset.key]),
+    'hab-search': () => habPriceSheet(habVisible.filter(k => habSel.has(k)).concat([...habSel].filter(k => !habVisible.includes(k)))),
+    'hab-sel-np': () => { habVisible.forEach(k => { if (state.history[k].price == null) habSel.add(k); }); renderHabList(); },
+    'hab-sel-clear': () => { habSel.clear(); renderHabList(); },
     'sort-hab': b => { state.settings.sortHab = b.dataset.v; save(); renderHabList(); },
     shop: b => shopSheet(b.dataset.id),
     'go-stores': () => { closeSheet(); showTab('set'); },
