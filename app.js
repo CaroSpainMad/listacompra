@@ -20,7 +20,7 @@
     return {
       v: 2, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [],
       catOrder: CATS.map(c => c.id), collapsed: {}, doneOpen: true,
-      settings: { theme: 'auto', keepAwake: false, stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
+      settings: { theme: 'auto', keepAwake: false, sortList: 'cat', sortHab: 'freq', stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
     };
   }
   const normItems = arr => (Array.isArray(arr) ? arr : []).filter(i => i && i.name).map(i => ({
@@ -36,6 +36,8 @@
     const out = { ...d, ...s };
     out.settings = { ...d.settings, ...(s.settings || {}) };
     if (!Array.isArray(out.settings.stores)) out.settings.stores = d.settings.stores;
+    if (!['cat', 'az'].includes(out.settings.sortList)) out.settings.sortList = 'cat';
+    if (!['freq', 'az', 'cat'].includes(out.settings.sortHab)) out.settings.sortHab = 'freq';
     let lists = (Array.isArray(s.lists) ? s.lists : []).filter(l => l && l.id).map(l => ({
       id: String(l.id), name: String(l.name || 'Lista').trim().slice(0, 40) || 'Lista', items: normItems(l.items) }));
     if (!lists.length) lists = [{ id: uid(), name: 'Mi lista', items: normItems(s.items) }];   // datos de la versión de una sola lista
@@ -210,12 +212,14 @@
     if (it.note) parts.push(it.note);
     return parts.join(' · ');
   }
-  function itemHTML(it) {
+  const sortBar = (act, cur, opts) => `<div class="sortbar" role="group" aria-label="Ordenar"><span>Ordenar:</span>${opts.map(([v, t]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
+  function itemHTML(it, showCat) {
     const meta = metaText(it), tot = lineTotal(it);
     return `<li class="item${it.done ? ' done' : ''}" data-id="${it.id}">
       <label class="chk"><input type="checkbox" data-chk="${it.id}" ${it.done ? 'checked' : ''} aria-label="Marcar ${esc(it.name)}"></label>
-      <button class="body" data-act="edit" data-id="${it.id}"><span class="nm">${esc(it.name)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</button>
+      <button class="body" data-act="edit" data-id="${it.id}"><span class="nm">${showCat ? `<span class="ci">${(CAT_BY_ID[it.cat] || CAT_BY_ID.otros).icon}</span> ` : ''}${esc(it.name)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</button>
       ${tot != null ? `<span class="tot">${eur(tot)}</span>` : ''}
+      <button class="shop-btn" data-act="shop" data-id="${it.id}" aria-label="Buscar precio de ${esc(it.name)} en tiendas" title="Comparar precios en tiendas">🔎</button>
     </li>`;
   }
   const byName = (a, b) => a.name.localeCompare(b.name, 'es');
@@ -236,9 +240,14 @@
     $('#summary').innerHTML = state.items.length ? sum : 'Lista vacía';
     $('#fill').style.width = state.items.length ? (100 * done.length / state.items.length) + '%' : '0%';
 
-    let html = '';
+    let html = state.items.length ? sortBar('sort-list', state.settings.sortList, [['cat', '🗂️ Secciones'], ['az', '🔤 A-Z']]) : '';
     const seen = new Set();
-    for (const cid of state.catOrder) {
+    if (state.settings.sortList === 'az' && pend.length) {
+      const sub = pend.reduce((s, i) => s + (lineTotal(i) || 0), 0), closed = state.collapsed._az;
+      html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-group" data-cat="_az">
+        <span>🛒</span><span>Por comprar</span><span class="n">${pend.length}</span>${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <ul class="items">${[...pend].sort(byName).map(i => itemHTML(i, true)).join('')}</ul></section>`;
+    } else for (const cid of state.catOrder) {
       const arr = pend.filter(i => i.cat === cid).sort(byName);
       if (!arr.length) continue;
       arr.forEach(i => seen.add(i.id));
@@ -247,13 +256,13 @@
       html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-group" data-cat="${cid}">
         <span>${CAT_BY_ID[cid].icon}</span><span>${esc(CAT_BY_ID[cid].name)}</span><span class="n">${arr.length}</span>
         ${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
-        <ul class="items">${arr.map(itemHTML).join('')}</ul></section>`;
+        <ul class="items">${arr.map(i => itemHTML(i)).join('')}</ul></section>`;
     }
     if (done.length) {
       const closed = !state.doneOpen;
       html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-done">
         <span>🧺</span><span>En el carro</span><span class="n">${done.length}</span>${carro > 0 ? `<span class="sub">${eur(carro)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
-        <ul class="items">${done.sort(byName).map(itemHTML).join('')}</ul></section>
+        <ul class="items">${done.sort(byName).map(i => itemHTML(i, state.settings.sortList === 'az')).join('')}</ul></section>
         <div style="display:flex;gap:8px"><button class="btn small" data-act="finish" style="flex:1">✅ Terminar compra</button><button class="btn small" data-act="clear-done" style="flex:1">Quitar comprados</button></div>`;
     }
     if (!state.items.length) {
@@ -269,7 +278,7 @@
     const v = $('#view-hab');
     if (!v.dataset.built) {
       v.innerHTML = `<input class="search" id="habQ" type="search" placeholder="Buscar en habituales…" autocomplete="off">
-        <div id="habList"></div><div id="purchases"></div>`;
+        <div id="habSort"></div><div id="habList"></div><div id="purchases"></div>`;
       v.dataset.built = '1';
       $('#habQ').addEventListener('input', e => { habQ = e.target.value; renderHabList(); });
     }
@@ -279,13 +288,20 @@
   function renderHabList() {
     const q = norm(habQ);
     const pending = new Set(state.items.filter(i => !i.done).map(i => normKey(i.name)));
-    const list = Object.entries(state.history)
-      .filter(([k, h]) => !q || k.includes(normKey(q)) || norm(h.name).includes(q))
-      .sort((a, b) => (b[1].count - a[1].count) || (b[1].last - a[1].last)).slice(0, 120);
+    const mode = state.settings.sortHab;
+    $('#habSort').innerHTML = sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']]);
+    const catOf = h => h.cat || classify(h.name);
+    const byAZ = (a, b) => a[1].name.localeCompare(b[1].name, 'es');
+    let list = Object.entries(state.history).filter(([k, h]) => !q || k.includes(normKey(q)) || norm(h.name).includes(q));
+    if (mode === 'freq') list = list.sort((a, b) => (b[1].count - a[1].count) || (b[1].last - a[1].last)).slice(0, 120);
+    else if (mode === 'az') list = list.sort(byAZ);
+    else list = list.sort((a, b) => (state.catOrder.indexOf(catOf(a[1])) - state.catOrder.indexOf(catOf(b[1]))) || byAZ(a, b));
+    let lastCat = null;
     const rows = list.map(([k, h]) => {
-      const cat = CAT_BY_ID[h.cat || classify(h.name)] || CAT_BY_ID.otros;
+      const cat = CAT_BY_ID[catOf(h)] || CAT_BY_ID.otros;
       const on = pending.has(k);
-      return `<div class="line"><span>${cat.icon}</span><button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
+      const head = mode === 'cat' && cat.id !== lastCat ? (lastCat = cat.id, `<h4 class="cat-h">${cat.icon} ${esc(cat.name)}</h4>`) : '';
+      return `${head}<div class="line"><span>${cat.icon}</span><button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
         <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
         <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
     }).join('');
@@ -375,7 +391,7 @@
     const sel = STORES.filter(s => state.settings.stores.includes(s.id));
     if (!sel.length) return '<p class="hint">Activa tiendas en Ajustes.</p>';
     return `<div class="stores">${sel.map(s => `<a href="${esc(s.url(q))}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a>`).join('')}</div>
-      <p class="hint">Se abre la búsqueda en otra pestaña. Cuando veas el precio, apúntalo arriba y quedará guardado.</p>`;
+      <p class="hint">Se abre la búsqueda en otra pestaña. Cuando veas el precio, apúntalo en el campo «Precio» y guárdalo.</p>`;
   }
   function priceHint(it) {
     const h = state.history[normKey(it.name)];
@@ -385,6 +401,25 @@
     if (ps.length > 1) t += ` · mín ${eur(Math.min(...ps))} · máx ${eur(Math.max(...ps))}`;
     return `<p class="hint">${t}</p>`;
   }
+  /* Comparar precios: enlaces a las tiendas elegidas + campo para apuntar el precio encontrado */
+  function shopSheet(id) {
+    const it = state.items.find(i => i.id === id);
+    if (!it) return;
+    openSheet(`🔎 ${it.name}`, `${priceHint(it)}${storeLinks(it.name)}
+      <label class="f"><span>Precio encontrado (€ por ${UNIT_LABEL[it.unit || ''] === 'ud' ? 'unidad' : UNIT_LABEL[it.unit]})</span>
+        <input id="s-price" type="number" inputmode="decimal" step="0.01" min="0" value="${it.price ?? ''}" placeholder="0,00"></label>
+      <button class="btn small" data-act="go-stores" style="margin-top:4px">⚙️ Elegir qué tiendas aparecen</button>`,
+      `<button class="btn" data-act="sheet-close">Cerrar</button><button class="btn primary" id="s-ok">Guardar precio</button>`);
+    $('#s-ok').onclick = () => {
+      const pv = $('#s-price').value;
+      if (pv === '' || isNaN(pv)) { closeSheet(); return; }
+      it.price = round2(parseFloat(pv));
+      recordPrice(ensureHist(it.name), it.price, it.unit);
+      save(); closeSheet(); render();
+      toast(`Precio de «${it.name}» guardado: ${eur(it.price)}`);
+    };
+  }
+
   function editSheet(id) {
     const it = state.items.find(i => i.id === id);
     if (!it) return;
@@ -641,6 +676,7 @@
       const lc = lineCalc(r), u = UNIT_LABEL[lc.unit];
       return `<div class="rv-calc">💶 Se guarda: <b>${eur(lc.pu)}/${u}</b>${lc.qty !== 1 ? ` (${eur(r.price)} ÷ ${String(lc.qty).replace('.', ',')} ${lc.unit ? u : 'uds'})` : ''}${lc.pack ? ` · 📦 pack de ${String(lc.parsed).replace('.', ',')}: precio del pack, sin dividir` : ''}</div>`;
     }
+    const shopOpen = new Set();
     const rowHTML = (r, i) => {
       const ev = evalRow(r), opts = [...(r.cands || [])];
       if (r.assign !== 'new' && r.assign !== 'skip' && !opts.some(c => c.key === r.assign) && known.get(r.assign)) opts.unshift(known.get(r.assign));
@@ -653,6 +689,7 @@
         <div class="rv-bot t3"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
           <input type="number" class="rv-qty" step="any" min="0" inputmode="decimal" placeholder="uds" value="${r.qty ?? ''}" aria-label="Unidades o kilos comprados (vacío = automático)" title="Unidades o kilos comprados">
           <input type="number" class="rv-price" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio de la línea"></div>
+        ${ev.conf === 'maybe' || ev.conf === 'none' ? `<details class="rv-shop"${shopOpen.has(i) ? ' open' : ''} data-i="${i}"><summary>🔎 Buscar precio en tiendas</summary>${storeLinks(rowName(r))}</details>` : ''}
         ${r.assign === 'new' ? `<div class="rv-bot" style="grid-template-columns:1fr"><select class="rv-cat" aria-label="Sección">${catOptions(r.cat)}</select></div>` : ''}</div>`;
     };
     function paint() {
@@ -677,6 +714,7 @@
     reknow(); paint();
 
     $('#tk-target').onchange = e => { target = e.target.value; reknow(); paint(); };
+    $('#tk-rows').addEventListener('toggle', e => { const d = e.target; if (d.classList && d.classList.contains('rv-shop')) { const i = +d.dataset.i; if (d.open) shopOpen.add(i); else shopOpen.delete(i); } }, true);
     $('#tk-sum').onclick = e => { if (e.target.closest('[data-tk=reds]')) { rows.forEach(r => { if (evalRow(r).conf === 'none') { r.inc = true; r.incTouched = true; } }); paint(); } };
     $('#tk-rows').onchange = e => {
       const d = e.target.closest('.rv'); if (!d) return;
@@ -838,6 +876,10 @@
     add: () => { const inp = $('#addInput'); const v = inp.value.trim(); if (v) { addFromText(v); inp.value = ''; renderSugg(); } inp.focus(); },
     tab: b => showTab(b.dataset.tab),
     edit: b => editSheet(b.dataset.id),
+    'sort-list': b => { state.settings.sortList = b.dataset.v; save(); render(); },
+    'sort-hab': b => { state.settings.sortHab = b.dataset.v; save(); renderHabList(); },
+    shop: b => shopSheet(b.dataset.id),
+    'go-stores': () => { closeSheet(); showTab('set'); },
     'toggle-group': b => { state.collapsed[b.dataset.cat] = !state.collapsed[b.dataset.cat]; save(); render(); },
     'toggle-done': () => { state.doneOpen = !state.doneOpen; save(); render(); },
     paste: () => pasteSheet(),

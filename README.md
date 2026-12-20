@@ -42,3 +42,12 @@ La app queda en `https://carospainmad.github.io/listacompra/`.
 - Código de barras: `BarcodeDetector` (Chrome/Android). Nombre desde Open Food Facts; precios desde Open Prices (colaborativos, cobertura limitada).
 - Para actualizar la app instalada tras un cambio, sube la constante `VERSION` de `sw.js`.
 - Para añadir palabras al clasificador, edita `KEYWORDS` en `data.js`.
+
+
+## Comparar precios en tiendas
+
+Cada producto de la lista tiene un botón 🔎: abre enlaces a las tiendas que elijas en Ajustes (la búsqueda se abre en otra pestaña) y un campo para guardar el precio que encuentres. En la revisión del ticket, las líneas 🟠 y 🔴 tienen un desplegable «🔎 Buscar precio en tiendas». La app no lee los precios de las webs (el navegador no lo permite): el precio lo apuntas tú.
+
+## Orden
+
+La lista se puede ordenar **por secciones** o **A-Z** (en A-Z cada producto lleva el icono de su sección). Los habituales, por **más usados**, **A-Z** o **secciones**. La elección se guarda en el dispositivo.

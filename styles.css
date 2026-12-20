@@ -227,3 +227,16 @@ details.prices summary { cursor: pointer; font-weight: 600; }
 
 .rv-calc { font-size: .8rem; margin: 3px 0 0 2px; color: var(--ink); }
 
+
+/* Botón 🔎 de tiendas */
+.shop-btn { flex: none; width: 40px; height: 40px; margin-right: 6px; border: 0; border-radius: 50%; background: transparent; font-size: 1.05rem; cursor: pointer; }
+.shop-btn:active { background: var(--accent-soft); }
+.rv-shop { margin: 6px 0 0; font-size: .85rem; }
+.rv-shop summary { cursor: pointer; color: var(--accent); }
+
+/* Orden de lista y habituales */
+.sortbar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 4px 2px 10px; font-size: .82rem; color: var(--mute); }
+.sortbar button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 10px; font: inherit; cursor: pointer; }
+.sortbar button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.cat-h { margin: 14px 0 2px; font-size: .85rem; color: var(--mute); text-transform: none; }
+.item .ci { font-size: .95rem; }
