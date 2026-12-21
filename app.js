@@ -16,11 +16,14 @@
   const fmtDate = iso => { const [y, m, d] = String(iso).split('-'); return `${d}/${m}/${y}`; };
 
   /* ------------------------------ Estado ------------------------------ */
+  /* Supermercados (dónde se compra): state.stores = nombres; settings.defStore = el de por defecto.
+     No confundir con settings.stores, que son los atajos 🔎 para buscar precios en webs. */
+  const DEF_STORE = 'Ahorramás';
   function freshState() {
     return {
-      v: 2, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [],
+      v: 3, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [], tickets: [], stores: [DEF_STORE],
       catOrder: CATS.map(c => c.id), collapsed: {}, doneOpen: true,
-      settings: { theme: 'auto', keepAwake: false, sortList: 'cat', sortHab: 'freq', stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
+      settings: { theme: 'auto', keepAwake: false, sortList: 'cat', sortHab: 'freq', defStore: DEF_STORE, stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
     };
   }
   const normItems = arr => (Array.isArray(arr) ? arr : []).filter(i => i && i.name).map(i => ({
@@ -46,6 +49,26 @@
     out.history = s.history && typeof s.history === 'object' ? s.history : {};
     out.barcodes = s.barcodes && typeof s.barcodes === 'object' ? s.barcodes : {};
     out.purchases = Array.isArray(s.purchases) ? s.purchases : [];
+    out.tickets = Array.isArray(s.tickets) ? s.tickets.filter(t => t && t.id && Array.isArray(t.lines)) : [];
+    // supermercados: los datos anteriores (sin supermercado) pasan a Ahorramás
+    out.stores = [];
+    const addS = n => { n = String(n || '').trim().slice(0, 30); if (n && !out.stores.some(x => x.toLowerCase() === n.toLowerCase())) out.stores.push(n); };
+    (Array.isArray(s.stores) ? s.stores : []).forEach(addS);
+    if (!out.stores.length) addS(DEF_STORE);
+    const sn = n => out.stores.find(x => x.toLowerCase() === String(n || '').trim().toLowerCase());
+    Object.values(out.history).forEach(h => {
+      if (!h || typeof h !== 'object') return;
+      if (!Array.isArray(h.prices)) h.prices = [];
+      if (!h.sp || typeof h.sp !== 'object') {
+        h.sp = {};
+        if (h.price != null && !isNaN(h.price)) h.sp[DEF_STORE] = { price: Number(h.price), unit: h.unit || '', last: h.last || 0 };
+      }
+      h.prices.forEach(p => { if (!p.s) p.s = DEF_STORE; });
+      Object.keys(h.sp).forEach(k => { if (!sn(k)) addS(k); });
+    });
+    out.purchases.forEach(p => { if (!p.store) p.store = DEF_STORE; addS(p.store); });
+    out.tickets.forEach(t => { if (!t.store) t.store = DEF_STORE; addS(t.store); });
+    out.settings.defStore = sn(out.settings.defStore) || out.stores[0];
     out.collapsed = s.collapsed && typeof s.collapsed === 'object' ? s.collapsed : {};
     out.catOrder = (Array.isArray(s.catOrder) ? s.catOrder : []).filter(c => CAT_BY_ID[c]);
     CATS.forEach(c => { if (!out.catOrder.includes(c.id)) out.catOrder.push(c.id); });
@@ -141,17 +164,62 @@
   /* ------------------------------ Historial y precios ------------------------------ */
   function ensureHist(name) {
     const key = normKey(name);
-    if (!state.history[key]) state.history[key] = { name, cat: null, price: null, unit: '', count: 0, last: 0, prices: [] };
+    if (!state.history[key]) state.history[key] = { name, cat: null, price: null, unit: '', count: 0, last: 0, prices: [], sp: {} };
     return state.history[key];
   }
-  function recordPrice(h, price, unit) {
-    if (price == null || isNaN(price)) return;
-    h.price = price; if (unit) h.unit = unit;
-    const d = todayISO();
-    const last = h.prices[h.prices.length - 1];
-    if (last && last.d === d) last.p = price;
-    else if (!last || last.p !== price) h.prices.push({ d, p: price });
+  /* Guarda un precio de un supermercado. h.price/h.unit = precio «principal»: el del supermercado por defecto
+     (o, si ahí no hay, el último apuntado). Devuelve true si el precio principal ha quedado con este valor. */
+  function recordPrice(h, price, unit, store) {
+    if (price == null || isNaN(price)) return false;
+    store = store || state.settings.defStore;
+    h.sp = h.sp || {};
+    h.sp[store] = { price, unit: unit !== undefined ? (unit || '') : (h.unit || ''), last: Date.now() };
+    const d = todayISO(), last = h.prices[h.prices.length - 1];
+    if (last && last.d === d && last.s === store) last.p = price;
+    else if (!last || last.p !== price || last.s !== store) h.prices.push({ d, p: price, s: store });
     if (h.prices.length > 20) h.prices = h.prices.slice(-20);
+    setMain(h, store);
+    return h.sp[store] && h.price === price && (h.unit || '') === (h.sp[store].unit || '');
+  }
+  function setMain(h, hint) {
+    const sp = h.sp || {}, def = state.settings.defStore;
+    let k = sp[def] ? def : null;
+    if (!k && hint && sp[hint]) k = hint;
+    if (!k) { let t = -1; Object.keys(sp).forEach(n => { if ((sp[n].last || 0) > t) { t = sp[n].last || 0; k = n; } }); }
+    if (k) { h.price = sp[k].price; h.unit = sp[k].unit || ''; } else h.price = null;
+  }
+  /* Precio de un habitual: en un supermercado concreto, o el principal si store es vacío */
+  function priceOf(h, store) {
+    if (store) return h.sp && h.sp[store] ? { price: h.sp[store].price, unit: h.sp[store].unit || '', store } : null;
+    if (h.price == null) return null;
+    const sp = h.sp || {}, def = state.settings.defStore;
+    const st = sp[def] && sp[def].price === h.price ? def : (Object.keys(sp).find(n => sp[n].price === h.price) || def);
+    return { price: h.price, unit: h.unit || '', store: st };
+  }
+
+  /* ------------------------------ Supermercados ------------------------------ */
+  const storeOptions = (sel, extra) => [...state.stores, ...(extra && !state.stores.includes(extra) ? [extra] : [])]
+    .map(n => `<option value="${esc(n)}"${n === sel ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  /* Añade un supermercado si no existe (sin distinguir mayúsculas) y devuelve su nombre «oficial» */
+  function addStore(name) {
+    name = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    if (!name) return null;
+    const f = state.stores.find(x => x.toLowerCase() === name.toLowerCase());
+    if (f) return f;
+    state.stores.push(name); return name;
+  }
+  /* Cadenas conocidas para reconocer el supermercado en el texto de un ticket */
+  const CHAINS = [
+    ['Ahorramás', /ahorr?a?m[aá]s|ahorramas/i], ['Mercadona', /mercadona/i], ['Carrefour', /carrefour/i], ['Alcampo', /alcampo/i],
+    ['Lidl', /\blidl\b/i], ['Aldi', /\baldi\b/i], ['Eroski', /eroski/i], ['Hipercor', /hipercor/i], ['Supercor', /supercor/i],
+    ['El Corte Inglés', /corte\s+ingl[eé]s/i], ['Consum', /\bconsum\b/i], ['Condis', /condis/i], ['Caprabo', /caprabo/i],
+    ['BM', /\bbm\s+supermercados/i], ['Gadis', /gadis/i], ['Froiz', /froiz/i], ['Makro', /makro/i], ['Dia', /dia\s+retail|supermercados\s+dia|\bDIA\s*%?\b(?!\s*\d)/]
+  ];
+  function detectStore(text) {
+    const t = String(text || '');
+    // primero las cadenas que ya tienes dadas de alta (con el nombre que tú les pusiste)
+    for (const [n, re] of CHAINS) if (re.test(t)) return state.stores.find(x => x.toLowerCase() === n.toLowerCase()) || n;
+    return null;
   }
 
   /* ------------------------------ Alta de productos ------------------------------ */
@@ -273,7 +341,7 @@
   }
 
   /* ------------------------------ Habituales y compras anteriores ------------------------------ */
-  let habQ = '';
+  let habQ = '', habStore = '';   // habStore: '' = todos (precio principal) o un supermercado concreto
   let habSel = new Set(), habVisible = [], habCatKeys = {};
   function renderHab() {
     const v = $('#view-hab');
@@ -289,6 +357,7 @@
       });
       $('#habSort').addEventListener('change', e => {
         if (e.target.id === 'habAll') { habVisible.forEach(k => e.target.checked ? habSel.add(k) : habSel.delete(k)); renderHabList(); }
+        else if (e.target.id === 'habStore') { habStore = e.target.value; renderHabList(); }
       });
     }
     renderHabList();
@@ -309,19 +378,21 @@
     habCatKeys = {};
     list.forEach(([k, h]) => (habCatKeys[catOf(h)] = habCatKeys[catOf(h)] || []).push(k));
     const nSel = habSel.size, allSel = habVisible.length > 0 && habVisible.every(k => habSel.has(k));
-    const noPrice = habVisible.filter(k => state.history[k].price == null).length;
-    $('#habSort').innerHTML = sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']])
+    const noPrice = habVisible.filter(k => !priceOf(state.history[k], habStore)).length;
+    if (habStore && !state.stores.includes(habStore)) habStore = '';
+    $('#habSort').innerHTML = (state.stores.length > 1 ? `<label class="f hst"><span>🏪 Supermercado</span><select id="habStore"><option value="">Todos (precio de ${esc(state.settings.defStore)} o el último)</option>${storeOptions(habStore)}</select></label>` : '')
+      + sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']])
       + `<div class="selbar"><label class="sel-all"><input type="checkbox" id="habAll" ${allSel ? 'checked' : ''} aria-label="Seleccionar todos los productos visibles"> Todos (${habVisible.length})</label>
-        <button class="pill-btn" data-act="hab-sel-np" ${noPrice ? '' : 'disabled'}>Sin precio (${noPrice})</button>
+        <button class="pill-btn" data-act="hab-sel-np" ${noPrice ? '' : 'disabled'}>Sin precio${habStore ? ' en ' + esc(habStore) : ''} (${noPrice})</button>
         ${nSel ? '<button class="pill-btn" data-act="hab-sel-clear">Quitar selección</button>' : ''}
         <button class="btn small primary" data-act="hab-search" ${nSel ? '' : 'disabled'}>🔎 Buscar precios${nSel ? ` (${nSel})` : ''}</button></div>`;
     const allBox = $('#habAll'); if (allBox) allBox.indeterminate = nSel > 0 && !allSel;
     let lastCat = null;
     const rows = list.map(([k, h]) => {
       const cat = CAT_BY_ID[catOf(h)] || CAT_BY_ID.otros;
-      const on = pending.has(k);
+      const on = pending.has(k), pr = priceOf(h, habStore), nst = Object.keys(h.sp || {}).length;
       const head = mode === 'cat' && cat.id !== lastCat ? (lastCat = cat.id, `<h4 class="cat-h"><label><input type="checkbox" data-selcat="${cat.id}" ${(habCatKeys[cat.id] || []).every(x => habSel.has(x)) ? 'checked' : ''} aria-label="Seleccionar toda la sección ${esc(cat.name)}"> ${cat.icon} ${esc(cat.name)}</label></h4>`) : '';
-      return `${head}<div class="line"><label class="hsel"><input type="checkbox" data-sel="${esc(k)}" ${habSel.has(k) ? 'checked' : ''} aria-label="Seleccionar ${esc(h.name)}"></label>${mode === 'cat' ? '' : `<span>${cat.icon}</span>`}<button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${h.price != null ? '· ' + eur(h.price) + (h.unit ? '/' + UNIT_LABEL[h.unit] : '') : '· sin precio'} · ✎ editar</small></button>
+      return `${head}<div class="line"><label class="hsel"><input type="checkbox" data-sel="${esc(k)}" ${habSel.has(k) ? 'checked' : ''} aria-label="Seleccionar ${esc(h.name)}"></label>${mode === 'cat' ? '' : `<span>${cat.icon}</span>`}<button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${pr ? '· ' + eur(pr.price) + (pr.unit ? '/' + UNIT_LABEL[pr.unit] : '') + (!habStore && state.stores.length > 1 ? ' · ' + esc(pr.store) : '') : '· sin precio' + (habStore ? ' en ' + esc(habStore) : '')}${!habStore && nst > 1 ? ' · 🏷️ ' + nst + ' tiendas' : ''} · ✎ editar</small></button>
         <button class="pill-btn" data-act="hab-shop" data-key="${esc(k)}" aria-label="Buscar precio de ${esc(h.name)} en tiendas" title="Buscar precio">🔎</button>
         <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
         <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
@@ -329,7 +400,7 @@
     $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
   }
   /* Búsqueda de precios de habituales: uno solo o una cola con varios («Guardar y siguiente») */
-  function habPriceSheet(keys, idx = 0, stats = { saved: 0, skipped: 0 }) {
+  function habPriceSheet(keys, idx = 0, stats = { saved: 0, skipped: 0, store: habStore || state.settings.defStore }) {
     keys = keys.filter(k => state.history[k]);
     if (idx >= keys.length) {
       closeSheet(); render();
@@ -337,74 +408,100 @@
       return;
     }
     const key = keys[idx], h = state.history[key], many = keys.length > 1, last = idx === keys.length - 1;
+    const cur = priceOf(h, stats.store) || { price: null, unit: h.unit || '' };
     openSheet(many ? `🔎 Precios · ${idx + 1} de ${keys.length}` : `🔎 ${h.name}`, `
       ${many ? `<div class="bar" style="margin:0 0 10px"><i style="width:${100 * idx / keys.length}%"></i></div><p><b style="font-size:1.1rem">${esc(h.name)}</b></p>` : ''}
       ${priceHint({ name: h.name })}${storeLinks(h.name)}
+      <label class="f"><span>Supermercado del precio</span><select id="q-store">${storeOptions(stats.store)}</select></label>
       <div class="row2">
-        <label class="f"><span>Precio encontrado (€)</span><input id="q-price" type="number" inputmode="decimal" step="0.01" min="0" value="${h.price ?? ''}" placeholder="0,00"></label>
-        <label class="f"><span>Por</span><select id="q-unit">${unitOptions(h.unit || '')}</select></label>
+        <label class="f"><span>Precio encontrado (€)</span><input id="q-price" type="number" inputmode="decimal" step="0.01" min="0" value="${cur.price ?? ''}" placeholder="0,00"></label>
+        <label class="f"><span>Por</span><select id="q-unit">${unitOptions(cur.unit || '')}</select></label>
       </div>`,
       many ? `<button class="btn" id="q-skip">Saltar</button><button class="btn primary" id="q-ok">${last ? 'Guardar y terminar' : 'Guardar y siguiente'}</button>`
            : `<button class="btn" data-act="sheet-close">Cerrar</button><button class="btn primary" id="q-ok">Guardar precio</button>`);
     const next = () => habPriceSheet(keys, idx + 1, stats);
+    $('#q-store').onchange = e => { stats.store = e.target.value; const c = priceOf(h, stats.store); $('#q-price').value = c ? c.price : ''; $('#q-unit').value = c ? c.unit : (h.unit || ''); };
     if (many) $('#q-skip').onclick = () => { stats.skipped++; next(); };
     $('#q-ok').onclick = () => {
       const pv = $('#q-price').value, unit = $('#q-unit').value;
       if (pv === '' || isNaN(pv)) { if (many) { stats.skipped++; next(); } else closeSheet(); return; }
-      const price = round2(parseFloat(pv)), upd = setHabPrice(key, price, unit);
+      const price = round2(parseFloat(pv)), upd = setHabPrice(key, price, unit, stats.store);
       stats.saved++; save();
       if (many) { next(); return; }
       closeSheet(); render();
-      toast(`Precio de «${h.name}» guardado: ${eur(price)}${upd ? ' · también en la lista' : ''}`);
+      toast(`Precio de «${h.name}» en ${stats.store}: ${eur(price)}${upd ? ' · también en la lista' : ''}`);
     };
   }
-  function setHabPrice(key, price, unit) {
+  function setHabPrice(key, price, unit, store) {
     const h = state.history[key];
     if (!h) return 0;
-    h.unit = unit; recordPrice(h, price, unit);
+    const main = recordPrice(h, price, unit, store);
     let upd = 0;
-    state.items.forEach(i => { if (normKey(i.name) === key && (i.unit || '') === unit) { i.price = price; upd++; } });
+    if (main) state.items.forEach(i => { if (normKey(i.name) === key && (i.unit || '') === unit) { i.price = price; upd++; } });
     return upd;
   }
 
-  function habSheet(key) {
+  function habSheet(key, store0) {
     const h = state.history[key];
     if (!h) return;
-    const hist = (h.prices || []).length > 1 ? `<p class="hint">Historial de precios: ${h.prices.slice(-6).map(p => `${String(p.d).slice(5).split('-').reverse().join('/')} ${eur(p.p)}`).join(' → ')}</p>` : '';
+    let store = store0 || state.settings.defStore;
+    const hist = (h.prices || []).length > 1 ? `<p class="hint">Historial de precios: ${h.prices.slice(-6).map(p => `${String(p.d).slice(5).split('-').reverse().join('/')} ${eur(p.p)}${state.stores.length > 1 ? ' (' + esc(p.s || DEF_STORE) + ')' : ''}`).join(' → ')}</p>` : '';
+    const sp = h.sp || {}, names = Object.keys(sp);
+    const same = names.filter(n => (sp[n].unit || '') === (sp[names[0]].unit || ''));
+    const min = same.length > 1 ? Math.min(...same.map(n => sp[n].price)) : null;
+    const table = names.length ? `<div class="sp"><b>🏷️ Precios por supermercado</b>${names.sort((a, b) => sp[a].price - sp[b].price).map(n =>
+      `<div class="line"><div class="grow">${esc(n)}</div><span>${eur(sp[n].price)}${sp[n].unit ? '/' + UNIT_LABEL[sp[n].unit] : ''}</span>${min != null && sp[n].price === min && same.includes(n) ? '<span title="El más barato">✅</span>' : ''}</div>`).join('')}</div>` : '';
     openSheet('Editar habitual', `
       <label class="f"><span>Nombre</span><input id="he-name" value="${esc(h.name)}" autocomplete="off"></label>
+      <label class="f"><span>Supermercado del precio</span><select id="he-store">${storeOptions(store)}</select></label>
       <div class="row2">
-        <label class="f"><span>Precio (€)</span><input id="he-price" type="number" inputmode="decimal" step="0.01" min="0" value="${h.price ?? ''}"></label>
-        <label class="f"><span>Por</span><select id="he-unit">${unitOptions(h.unit || '')}</select></label>
+        <label class="f"><span>Precio (€)</span><input id="he-price" type="number" inputmode="decimal" step="0.01" min="0" value="${sp[store] ? sp[store].price : ''}"></label>
+        <label class="f"><span>Por</span><select id="he-unit">${unitOptions(sp[store] ? sp[store].unit || '' : h.unit || '')}</select></label>
       </div>
-      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${hist}`,
+      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${table}${hist}`,
       `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="he-ok">Guardar</button>`);
+    $('#he-store').onchange = e => { store = e.target.value; const c = (h.sp || {})[store]; $('#he-price').value = c ? c.price : ''; $('#he-unit').value = c ? c.unit || '' : (h.unit || ''); };
     $('#he-ok').onclick = () => {
       const name = cleanName($('#he-name').value);
       if (!name) { $('#he-name').focus(); return; }
       const pv = $('#he-price').value, price = pv !== '' && !isNaN(pv) ? round2(parseFloat(pv)) : null;
-      const cat = $('#he-cat').value;
-      h.name = name; h.unit = $('#he-unit').value; h.cat = cat !== classify(name) ? cat : null;
-      if (price == null) h.price = null; else recordPrice(h, price, h.unit);
+      const cat = $('#he-cat').value, unit = $('#he-unit').value;
+      h.name = name; h.cat = cat !== classify(name) ? cat : null;
+      let main = false;
+      if (price == null) { if (h.sp) delete h.sp[store]; setMain(h); }
+      else main = recordPrice(h, price, unit, store);
       const nk = normKey(name);
       if (nk !== key) {
         const ex = state.history[nk];
-        if (ex) { ex.count += h.count; ex.last = Math.max(ex.last, h.last); ex.cat = h.cat || ex.cat; if (price != null) { ex.unit = h.unit; recordPrice(ex, price, h.unit); } }
-        else state.history[nk] = h;
+        if (ex) {
+          ex.count += h.count; ex.last = Math.max(ex.last, h.last); ex.cat = h.cat || ex.cat;
+          Object.keys(h.sp || {}).forEach(n => { if (!ex.sp[n] || (h.sp[n].last || 0) >= (ex.sp[n].last || 0)) ex.sp[n] = h.sp[n]; });
+          ex.prices = ex.prices.concat(h.prices).sort((a, b) => String(a.d).localeCompare(String(b.d))).slice(-20);
+          setMain(ex);
+        } else state.history[nk] = h;
         delete state.history[key];
       }
       let upd = 0;
-      if (price != null) state.items.forEach(i => { if (normKey(i.name) === nk && (i.unit || '') === (h.unit || '')) { i.price = price; upd++; } });
+      if (price != null && main) state.items.forEach(i => { if (normKey(i.name) === nk && (i.unit || '') === unit) { i.price = price; upd++; } });
       save(); closeSheet(); render();
       toast(upd ? `Guardado · precio actualizado también en ${upd} producto${upd === 1 ? '' : 's'} de la lista` : 'Habitual guardado');
     };
   }
 
   function renderPurchases() {
-    const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${p.list ? esc(p.list) + ' · ' : ''}${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
+    const stBadge = n => state.stores.length > 1 && n ? `<span class="badge">${esc(n)}</span> ` : '';
+    const rows = state.purchases.slice(0, 15).map(p => `<div class="line"><div class="grow"><b>${fmtDate(p.date)}</b><br><small>${stBadge(p.store)}${p.list ? esc(p.list) + ' · ' : ''}${p.items.length} productos${p.total > 0 ? ' · ' + eur(p.total) : ''}</small></div>
       <button class="pill-btn" data-act="ticket-for" data-id="${p.id}" aria-label="Comparar con un ticket">🧾 Ticket</button>
       <button class="pill-btn" data-act="repeat" data-id="${p.id}">Repetir</button></div>`).join('');
-    $('#purchases').innerHTML = `<div class="card"><h3>🧾 Compras anteriores</h3>${rows || '<p>Cuando termines una compra (botón “Terminar compra”) quedará guardada aquí, con su total, para repetirla otro día.</p>'}</div>`;
+    const trows = state.tickets.slice(0, 20).map(t => `<div class="line"><button class="body-btn grow" data-act="ticket-view" data-id="${t.id}"><b>${fmtDate(t.date)}</b> · <span class="badge">${esc(t.store)}</span><br><small>${t.lines.length} líneas${t.total > 0 ? ' · ' + eur(t.total) : ''} · ver detalle</small></button></div>`).join('');
+    $('#purchases').innerHTML = `<div class="card"><h3>🧾 Compras anteriores</h3>${rows || '<p>Cuando termines una compra (botón “Terminar compra”) quedará guardada aquí, con su total, para repetirla otro día.</p>'}</div>
+      <div class="card"><h3>📄 Tickets subidos</h3>${trows || '<p>Los tickets que subas (foto, texto o .txt) quedarán guardados aquí con su supermercado.</p>'}</div>`;
+  }
+  function ticketViewSheet(id) {
+    const t = state.tickets.find(x => x.id === id); if (!t) return;
+    const rows = t.lines.map(l => `<div class="line"><div class="grow">${esc(l.name)}<br><small>${l.qty && l.qty !== 1 ? String(l.qty).replace('.', ',') + (l.unit ? ' ' + UNIT_LABEL[l.unit] : ' uds') + ' · ' : ''}${l.pu != null ? eur(l.pu) + '/' + UNIT_LABEL[l.unit || ''] : 'sin precio'}</small></div><span>${l.price != null ? eur(l.price) : ''}</span></div>`).join('');
+    openSheet(`📄 ${t.store} · ${fmtDate(t.date)}`, `${rows}<p class="hint">Suma de las líneas: <b>${eur(t.total)}</b></p>`,
+      `<button class="btn danger" data-act="ticket-del" data-id="${t.id}">🗑️ Eliminar</button><button class="btn" data-act="sheet-close">Cerrar</button>`);
   }
 
   /* ------------------------------ Ajustes ------------------------------ */
@@ -412,6 +509,30 @@
   const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; if (tab === 'set') renderSettings(); });
   addEventListener('appinstalled', () => { deferredPrompt = null; if (tab === 'set') renderSettings(); });
+  function renameStore(old, nu) {
+    state.stores = state.stores.map(x => x === old ? nu : x);
+    if (state.settings.defStore === old) state.settings.defStore = nu;
+    Object.values(state.history).forEach(h => {
+      if (h.sp && h.sp[old]) { h.sp[nu] = h.sp[old]; delete h.sp[old]; }
+      (h.prices || []).forEach(p => { if (p.s === old) p.s = nu; });
+    });
+    state.purchases.forEach(p => { if (p.store === old) p.store = nu; });
+    state.tickets.forEach(t => { if (t.store === old) t.store = nu; });
+    if (habStore === old) habStore = nu;
+  }
+  function deleteStore(n) {
+    state.stores = state.stores.filter(x => x !== n);
+    Object.values(state.history).forEach(h => { if (h.sp) delete h.sp[n]; h.prices = (h.prices || []).filter(p => p.s !== n); setMain(h); });
+    if (habStore === n) habStore = '';
+  }
+  function storeNameSheet(title, current, onSave) {
+    openSheet(title, `<label class="f"><span>Nombre del supermercado</span><input id="sn-name" value="${esc(current)}" maxlength="30" autocomplete="off" placeholder="Mercadona"></label>`,
+      `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="sn-ok">Guardar</button>`);
+    const go = () => { const n = $('#sn-name').value.trim().replace(/\s+/g, ' ').slice(0, 30); if (!n) { $('#sn-name').focus(); return; } onSave(n); };
+    $('#sn-ok').onclick = go;
+    $('#sn-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    setTimeout(() => { const i = $('#sn-name'); if (i) { i.focus(); i.select(); } }, 60);
+  }
   function renderSettings() {
     const s = state.settings;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -420,6 +541,10 @@
       : ios ? '<p>En iPhone/iPad: botón Compartir → “Añadir a pantalla de inicio”.</p>'
       : '<p>Desde el menú del navegador (⋮) → “Instalar aplicación” o “Añadir a pantalla de inicio”.</p>';
     const stores = STORES.map(st => `<label class="switch"><input type="checkbox" data-store="${st.id}" ${s.stores.includes(st.id) ? 'checked' : ''}> ${esc(st.name)}</label>`).join('');
+    const supers = state.stores.map((n, i) => `<div class="line"><div class="grow">${esc(n)}${n === s.defStore ? ' <span class="badge">principal</span>' : ''}</div>
+      ${n === s.defStore ? '' : `<button class="pill-btn" data-act="store-def" data-i="${i}" aria-label="Hacer principal ${esc(n)}">Principal</button>`}
+      <button class="pill-btn" data-act="store-rename" data-i="${i}" aria-label="Renombrar ${esc(n)}">✎</button>
+      <button class="pill-btn" data-act="store-del" data-i="${i}" aria-label="Borrar ${esc(n)}">✕</button></div>`).join('');
     const cats = state.catOrder.map((id, i) => `<div class="line"><span>${CAT_BY_ID[id].icon}</span><div class="grow">${esc(CAT_BY_ID[id].name)}</div>
       <button class="pill-btn" data-act="cat-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button>
       <button class="pill-btn" data-act="cat-down" data-i="${i}" ${i === state.catOrder.length - 1 ? 'disabled' : ''} aria-label="Bajar">↓</button></div>`).join('');
@@ -428,6 +553,8 @@
       <div class="card"><h3>🎨 Apariencia y pantalla</h3>
         <label class="f"><span>Tema</span><select id="set-theme"><option value="auto">Automático</option><option value="light">Claro</option><option value="dark">Oscuro</option></select></label>
         <label class="switch"><input type="checkbox" id="set-awake" ${s.keepAwake ? 'checked' : ''}> Mantener la pantalla encendida (modo súper)</label></div>
+      <div class="card"><h3>🏪 Mis supermercados</h3><p>Cada ticket y cada precio se guardan con su supermercado. El <b>principal</b> es el que usa la lista para estimar el total.</p>${supers}
+        <button class="btn" data-act="store-add" style="margin-top:8px">➕ Añadir supermercado</button></div>
       <div class="card"><h3>🔎 Tiendas para buscar precios</h3><p>Aparecen como atajos al editar un producto.</p>${stores}</div>
       <div class="card"><h3>🧭 Orden de secciones</h3><p>Ordénalas como recorres tu supermercado.</p>${cats}</div>
       <div class="card"><h3>📝 Lista inicial</h3><p>Tu lista de partida (${SEED_LIST.length} productos). Añade solo los que no estén ya en la lista que tienes abierta.</p><button class="btn" data-act="seed">Añadir lista inicial</button></div>
@@ -642,9 +769,11 @@
     state.lists.filter(l => l.id !== state.activeId).forEach(l => t.push({ key: 'list:' + l.id, label: `Lista: ${l.name}` }));
     state.purchases.slice(0, 15).forEach(p => t.push({ key: 'buy:' + p.id,
       label: `Compra guardada: ${fmtDate(p.date)}${p.list ? ' · ' + p.list : ''}${p.total > 0 ? ' · ' + eur(p.total) : ''}` }));
+    t.push({ key: 'none', label: '➖ Ninguna (solo guardar y actualizar precios)' });
     return t;
   }
   function targetItems(key) {
+    if (key === 'none') return [];
     if (String(key).startsWith('buy:')) {
       const p = state.purchases.find(x => 'buy:' + x.id === key);
       return p ? p.items.map((i, n) => ({ ...i, id: 'p' + n, done: true, _ro: true })) : [];
@@ -659,9 +788,10 @@
   const round2 = n => Math.round(n * 100) / 100;
   const PACK_RE = /\b(huevos?|docenas?|packs?|bandejas?|cajas?|estuches?|mallas?|garrafas?)\b/i;
 
-  function knownProducts(pool) {
+  function knownProducts(pool, store) {
     const m = new Map();
-    Object.entries(state.history).forEach(([k, h]) => m.set(k, { key: k, name: h.name, price: h.price, unit: h.unit || '' }));
+    // el precio «de antes» es el de ESE supermercado: comparar un ticket de Lidl con precios de Ahorramás no tiene sentido
+    Object.entries(state.history).forEach(([k, h]) => { const pr = store ? priceOf(h, store) : priceOf(h); m.set(k, { key: k, name: h.name, price: pr ? pr.price : null, unit: pr ? pr.unit : (h.unit || '') }); });
     pool.forEach(it => { const k = normKey(it.name); if (!m.has(k)) m.set(k, { key: k, name: it.name, price: it.price, unit: it.unit || '' }); });
     return m;
   }
@@ -687,7 +817,7 @@
       why: tie ? 'Hay varios parecidos: elige el correcto' : b.cov < 1 ? `Solo coincide en parte con «${b.c.name}»` : `Puede ser «${b.c.name}», pero el ticket dice más cosas` };
   }
 
-  function ticketSheet(entries, presetTarget) {
+  function ticketSheet(entries, presetTarget, opts = {}) {
     const rows = entries.map(e => {
       const p = parseEntry(e.text);
       return p.name ? { text: e.text.replace(/\s*(?:\d+(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)$/i, ''), price: e.price != null ? e.price : p.price, cat: classify(p.name), userSet: false, incTouched: false } : null;
@@ -696,14 +826,16 @@
 
     const tg = checkTargets();
     const firstBuy = tg.find(t => t.key.startsWith('buy:'));
-    let target = presetTarget && tg.some(t => t.key === presetTarget) ? presetTarget : ((!state.items.length && firstBuy) ? firstBuy.key : tg[0].key);
+    let target = presetTarget && tg.some(t => t.key === presetTarget) ? presetTarget : (!state.items.length ? (firstBuy ? firstBuy.key : 'none') : tg[0].key);
+    const detected = detectStore(opts.raw || entries.map(e => e.text).join('\n'));
+    let store = detected || state.settings.defStore;
     let pool = [], known = new Map();
     const rowName = r => parseEntry(r.text).name || '';
 
     function rematch(r) {
       const name = rowName(r), m = matchLine(name, known);
       r.cands = m.cands;
-      if (m.conf !== 'ok' && NOISE.test(name)) { r.assign = 'skip'; r.conf0 = 'skip'; r.why0 = 'Parece una línea de cabecera o total: se ignora'; }
+      if (m.conf !== 'ok' && (NOISE.test(name) || (r.price == null && CHAINS.some(c => c[1].test(name))))) { r.assign = 'skip'; r.conf0 = 'skip'; r.why0 = 'Parece una línea de cabecera o total: se ignora'; }
       else { r.assign = m.key || 'new'; r.conf0 = m.conf; r.why0 = m.why; }
       if (!r.incTouched) r.inc = r.conf0 === 'ok' || r.conf0 === 'maybe';
     }
@@ -729,7 +861,7 @@
       if (r.price == null && conf !== 'none') { why += ' · sin precio'; if (conf === 'ok' && !r.userSet) conf = 'maybe'; }
       return { conf, why };
     }
-    function reknow() { pool = targetItems(target).filter(i => !i._ro); known = knownProducts(pool); rows.forEach(r => { if (!r.userSet) rematch(r); else r.cands = matchLine(rowName(r), known).cands; }); }
+    function reknow() { pool = targetItems(target).filter(i => !i._ro); known = knownProducts(pool, store); rows.forEach(r => { if (!r.userSet) rematch(r); else r.cands = matchLine(rowName(r), known).cands; }); }
 
     function calcHTML(r, ev) {
       if (ev.conf === 'skip' || r.price == null) return '';
@@ -759,21 +891,34 @@
       if (sc) sc.scrollTop = top;
       $('#tk-sum').innerHTML = `<div class="sumbar"><span>🟢 ${cnt.ok}</span><span>🟠 ${cnt.maybe}</span><span>🔴 ${cnt.none}</span><span class="mut">seguros · dudosos · sin reconocer</span></div>`
         + (cnt.none ? `<button class="btn small" data-tk="reds" style="margin-top:8px">➕ Añadir los 🔴 como artículos nuevos</button>` : '');
-      $('#tk-ok').textContent = upd ? `Actualizar ${upd} y seguir` : 'Seguir sin actualizar';
+      $('#tk-ok').textContent = (upd ? `Actualizar ${upd}` : 'Guardar ticket') + (target === 'none' ? '' : ' y seguir');
+      $('#tk-check-box').style.display = target === 'none' ? 'none' : '';
+      $('#tk-none-hint').style.display = target === 'none' ? '' : 'none';
     }
 
     const targetOptions = tg.map(t => `<option value="${t.key}"${t.key === target ? ' selected' : ''}>${esc(t.label)}</option>`).join('');
     const body = `<div class="steps"><b>① Revisar el ticket</b> › ② ¿Falta algo?</div>
+      <label class="f"><span>🏪 Supermercado del ticket</span><select id="tk-store">${storeOptions(store, detected)}<option value="__new__">➕ Otro supermercado…</option></select></label>
+      <input id="tk-store-new" type="text" maxlength="30" placeholder="Nombre del supermercado" autocomplete="off" style="display:none;margin:-4px 0 8px;width:100%">
+      <p class="hint" id="tk-store-hint">${detected ? `Detectado en el ticket: <b>${esc(detected)}</b>. Cámbialo si no es correcto.` : `No he reconocido el supermercado en el ticket: elige cuál es (por defecto, ${esc(state.settings.defStore)}).`}</p>
       <label class="f"><span>Comparar con</span><select id="tk-target">${targetOptions}</select></label>
+      <p class="hint" id="tk-none-hint" style="display:none">Sin comparar con ninguna lista o compra: el ticket solo se guarda y actualiza los precios del supermercado.</p>
       <details class="legend"><summary>¿Qué significan los colores?</summary>
         <p>🟢 <b>Seguro</b>: es un producto que ya tienes.</p><p>🟠 <b>Dudoso</b>: confírmalo o elige el correcto en el desplegable.</p>
         <p>🔴 <b>No lo reconozco</b>: no se guarda salvo que lo marques como artículo nuevo.</p><p>La casilla ✔ decide qué líneas actualizan tus habituales; el precio se puede corregir.</p></details>
       <div id="tk-sum"></div><div id="tk-rows"></div>
-      <label class="switch" style="margin-top:10px"><input type="checkbox" id="tk-check" checked> ✅ Después, comprobar si falta algo de «Comparar con»</label>`;
+      <label class="switch" id="tk-check-box" style="margin-top:10px"><input type="checkbox" id="tk-check" checked> ✅ Después, comprobar si falta algo de «Comparar con»</label>`;
     openSheet('Ticket · paso 1 de 2', body, `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="tk-ok">Seguir</button>`);
     reknow(); paint();
 
     $('#tk-target').onchange = e => { target = e.target.value; reknow(); paint(); };
+    const newIn = $('#tk-store-new');
+    $('#tk-store').onchange = e => {
+      if (e.target.value === '__new__') { newIn.style.display = ''; newIn.focus(); store = newIn.value.trim() || state.settings.defStore; }
+      else { newIn.style.display = 'none'; store = e.target.value; }
+      reknow(); paint();
+    };
+    newIn.oninput = () => { if (newIn.value.trim()) { store = newIn.value.trim(); reknow(); paint(); } };
     $('#tk-rows').addEventListener('toggle', e => { const d = e.target; if (d.classList && d.classList.contains('rv-shop')) { const i = +d.dataset.i; if (d.open) shopOpen.add(i); else shopOpen.delete(i); } }, true);
     $('#tk-sum').onclick = e => { if (e.target.closest('[data-tk=reds]')) { rows.forEach(r => { if (evalRow(r).conf === 'none') { r.inc = true; r.incTouched = true; } }); paint(); } };
     $('#tk-rows').onchange = e => {
@@ -788,6 +933,8 @@
       paint();
     };
     $('#tk-ok').onclick = () => {
+      if ($('#tk-store').value === '__new__' && !newIn.value.trim()) { newIn.focus(); toast('Escribe el nombre del supermercado'); return; }
+      const stName = addStore(store) || state.settings.defStore;
       const lines = rows.filter(r => r.assign !== 'skip' && rowName(r)).map(r => ({ name: rowName(r), price: r.price, key: r.assign === 'new' ? normKey(rowName(r)) : r.assign }));
       let priced = 0, created = 0;
       rows.filter(r => r.inc && r.assign !== 'skip' && rowName(r)).forEach(r => {
@@ -806,13 +953,17 @@
         h.last = Date.now();
         const it = c && pool.find(i => normKey(i.name) === c.key), lc = lineCalc(r);
         if (!lc.unit && r.qty > 0) { if (r.qty === 1 && lc.parsed > 1) h.noSplit = true; else if (r.qty > 1) delete h.noSplit; }
-        if (lc.pu != null) { recordPrice(h, lc.pu, lc.unit); h.unit = lc.unit; priced++; if (it && (it.unit || '') === lc.unit) it.price = lc.pu; }
+        if (lc.pu != null) { const main = recordPrice(h, lc.pu, lc.unit, stName); priced++; if (main && it && (it.unit || '') === lc.unit) it.price = lc.pu; }
       });
+      // el ticket queda guardado con su supermercado
+      const tl = rows.filter(r => r.assign !== 'skip' && rowName(r) && r.price != null).map(r => { const lc = lineCalc(r); return { name: rowName(r), qty: lc.qty, unit: lc.unit, price: r.price, pu: lc.pu, inc: !!r.inc }; });
+      state.tickets.unshift({ id: uid(), date: todayISO(), store: stName, total: round2(tl.reduce((a, l) => a + (l.price || 0), 0)), lines: tl });
+      state.tickets = state.tickets.slice(0, 100);
       save(); render();
-      const summary = `Habituales actualizados: <b>${priced}</b> con precio${created ? ` · <b>${created}</b> artículo${created === 1 ? '' : 's'} nuevo${created === 1 ? '' : 's'}` : ''}.`;
-      if ($('#tk-check').checked) { checkSheet(lines, target, summary); return; }
+      const summary = `Ticket de <b>${esc(stName)}</b> guardado. Habituales actualizados: <b>${priced}</b> con precio${created ? ` · <b>${created}</b> artículo${created === 1 ? '' : 's'} nuevo${created === 1 ? '' : 's'}` : ''}.`;
+      if (target !== 'none' && $('#tk-check').checked) { checkSheet(lines, target, summary); return; }
       closeSheet();
-      toast(`Habituales: ${priced} precios actualizados${created ? ` · ${created} nuevos` : ''}`, null, null, 5000);
+      toast(`Ticket de ${stName} guardado · ${priced} precios actualizados${created ? ` · ${created} nuevos` : ''}`, null, null, 5000);
     };
   }
 
@@ -937,9 +1088,9 @@
     tab: b => showTab(b.dataset.tab),
     edit: b => editSheet(b.dataset.id),
     'sort-list': b => { state.settings.sortList = b.dataset.v; save(); render(); },
-    'hab-shop': b => habPriceSheet([b.dataset.key]),
-    'hab-search': () => habPriceSheet(habVisible.filter(k => habSel.has(k)).concat([...habSel].filter(k => !habVisible.includes(k)))),
-    'hab-sel-np': () => { habVisible.forEach(k => { if (state.history[k].price == null) habSel.add(k); }); renderHabList(); },
+    'hab-shop': b => habPriceSheet([b.dataset.key], 0, { saved: 0, skipped: 0, store: habStore || state.settings.defStore }),
+    'hab-search': () => habPriceSheet(habVisible.filter(k => habSel.has(k)).concat([...habSel].filter(k => !habVisible.includes(k))), 0, { saved: 0, skipped: 0, store: habStore || state.settings.defStore }),
+    'hab-sel-np': () => { habVisible.forEach(k => { if (!priceOf(state.history[k], habStore)) habSel.add(k); }); renderHabList(); },
     'hab-sel-clear': () => { habSel.clear(); renderHabList(); },
     'sort-hab': b => { state.settings.sortHab = b.dataset.v; save(); renderHabList(); },
     shop: b => shopSheet(b.dataset.id),
@@ -965,7 +1116,7 @@
       if (!done.length) { toast('Marca primero lo que has metido en el carro'); return; }
       const total = done.reduce((s, i) => s + (lineTotal(i) || 0), 0);
       undoable(`Compra guardada${total > 0 ? ' · ' + eur(total) : ''}`, () => {
-        state.purchases.unshift({ id: uid(), list: activeList().name, date: todayISO(), total: Math.round(total * 100) / 100,
+        state.purchases.unshift({ id: uid(), list: activeList().name, date: todayISO(), store: state.settings.defStore, total: Math.round(total * 100) / 100,
           items: done.map(({ name, qty, unit, price, cat }) => ({ name, qty, unit, price, cat })) });
         state.purchases = state.purchases.slice(0, 40);
         state.items = state.items.filter(i => !i.done);
@@ -973,8 +1124,31 @@
     },
     'keep-awake': () => { state.settings.keepAwake = !state.settings.keepAwake; save(); applyWake(); closeSheet(); toast(state.settings.keepAwake ? 'La pantalla no se apagará' : 'Pantalla normal'); },
     'hab-add': b => { const h = state.history[b.dataset.key]; if (!h) return; const r = addItem({ name: h.name, cat: h.cat || undefined, price: h.price, unit: h.unit }); if (r && r.merged) toast('Ya estaba en la lista'); },
-    'hab-edit': b => habSheet(b.dataset.key),
+    'hab-edit': b => habSheet(b.dataset.key, habStore),
     'hab-del': b => { delete state.history[b.dataset.key]; save(); render(); },
+    'ticket-view': b => ticketViewSheet(b.dataset.id),
+    'ticket-del': async b => {
+      const id = b.dataset.id;
+      if (await confirmSheet('Eliminar ticket', 'Se borra este ticket guardado. Los precios que ya actualizó en tus habituales se quedan.', 'Eliminar', true)) {
+        state.tickets = state.tickets.filter(t => t.id !== id); save(); closeSheet(); render(); toast('Ticket eliminado');
+      } else ticketViewSheet(id);
+    },
+    'store-add': () => storeNameSheet('Nuevo supermercado', '', n => { const f = state.stores.some(x => x.toLowerCase() === n.toLowerCase()); addStore(n); save(); closeSheet(); render(); toast(f ? 'Ese supermercado ya existía' : `Supermercado «${n}» añadido`); }),
+    'store-rename': b => {
+      const old = state.stores[+b.dataset.i]; if (!old) return;
+      storeNameSheet('Renombrar supermercado', old, n => {
+        if (state.stores.some(x => x !== old && x.toLowerCase() === n.toLowerCase())) { toast('Ya hay un supermercado con ese nombre'); return; }
+        undoable(`«${old}» ahora se llama «${n}»`, () => renameStore(old, n)); closeSheet();
+      });
+    },
+    'store-def': b => { const n = state.stores[+b.dataset.i]; if (!n) return; state.settings.defStore = n; Object.values(state.history).forEach(h => setMain(h)); save(); render(); toast(`«${n}» es ahora el supermercado por defecto`); },
+    'store-del': async b => {
+      const n = state.stores[+b.dataset.i]; if (!n) return;
+      if (n === state.settings.defStore) { toast('No puedes borrar el supermercado por defecto: elige otro como principal antes'); return; }
+      const np = Object.values(state.history).filter(h => h.sp && h.sp[n]).length;
+      if (await confirmSheet(`Borrar «${n}»`, np ? `Se borrarán sus ${np} precios guardados. Los tickets y compras ya guardados se mantienen.` : 'No tiene precios guardados.', 'Borrar', true))
+        undoable(`«${n}» borrado`, () => deleteStore(n));
+    },
     'ticket-for': b => { if (window.Tools) Tools.photo({ mode: 'ticket', target: 'buy:' + b.dataset.id }); },
     repeat: b => {
       const p = state.purchases.find(x => x.id === b.dataset.id); if (!p) return;
@@ -989,7 +1163,7 @@
     install: async () => { if (!deferredPrompt) return; deferredPrompt.prompt(); try { await deferredPrompt.userChoice; } catch (_) { } deferredPrompt = null; renderSettings(); },
     'wipe-prices': async () => {
       if (await confirmSheet('Borrar precios', 'Se borrarán los precios guardados de los productos y del historial.', 'Borrar', true))
-        undoable('Precios borrados', () => { state.items.forEach(i => { i.price = null; }); Object.values(state.history).forEach(h => { h.price = null; h.prices = []; }); });
+        undoable('Precios borrados', () => { state.items.forEach(i => { i.price = null; }); Object.values(state.history).forEach(h => { h.price = null; h.prices = []; h.sp = {}; }); });
     },
     'wipe-all': async () => {
       if (await confirmSheet('Borrar todo', 'Se borrarán la lista, los habituales, las compras y los ajustes de este dispositivo.', 'Borrar todo', true))

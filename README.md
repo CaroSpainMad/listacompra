@@ -55,3 +55,13 @@ La lista se puede ordenar **por secciones** o **A-Z** (en A-Z cada producto llev
 ## Búsqueda de precios de habituales
 
 En Habituales cada producto tiene un 🔎 (enlaces a tus tiendas y campo de precio). Para varios a la vez: marca casillas una a una, «Todos», «Sin precio» o una sección entera (en orden Secciones) y pulsa «🔎 Buscar precios (N)». Se abre una cola: producto 1 de N con sus enlaces de tienda, escribes el precio y «Guardar y siguiente» (o «Saltar»). Al terminar se resume cuántos se guardaron. El precio se guarda también en la lista abierta si el producto está en ella.
+
+## Supermercados
+Cada ticket y cada precio se guardan con su **supermercado**. En el paso 1 del ticket hay un selector «🏪 Supermercado del ticket»: la app intenta reconocerlo en el texto (Ahorramás, Mercadona, Carrefour, Alcampo, Lidl, Aldi, Dia, Eroski, El Corte Inglés, etc.) y, si no puede, propone el principal; también puedes elegir «➕ Otro supermercado…» y escribir su nombre. Al comparar con lo anterior solo se usa el precio de **ese** supermercado.
+
+«Comparar con» tiene la opción **➖ Ninguna**: el ticket se guarda y actualiza precios sin compararlo con ninguna lista ni compra (se salta el paso 2).
+
+- Los datos anteriores (habituales con precio, historial y compras) pasan a **Ahorramás** al actualizar.
+- El supermercado **principal** (Ajustes → 🏪 Mis supermercados, por defecto Ahorramás) es el que fija el precio con el que la lista estima el total; si un producto no tiene precio ahí, se usa el último apuntado.
+- Habituales: filtro por supermercado (también para la búsqueda masiva de precios), ficha con la tabla «Precios por supermercado» (✅ el más barato) y los tickets subidos quedan en «📄 Tickets subidos», con su detalle.
+- Datos: `state.stores` (nombres), `settings.defStore` (principal), `history[...].sp[supermercado] = {price, unit, last}` y `state.tickets`. No confundir con `settings.stores`, que son los atajos 🔎 de búsqueda web.

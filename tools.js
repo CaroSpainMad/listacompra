@@ -142,7 +142,7 @@ window.Tools = (() => {
       if (photoMode === 'ticket') {
         const lines = linesFromOCR(text, true);
         if (!lines.length) { out.innerHTML = '<p class="hint">No he encontrado productos con precio en ese texto. Cada línea debería terminar con el precio (1,05).</p>'; return; }
-        App.ticket(lines, presetTarget);
+        App.ticket(lines, presetTarget, { raw: text });
       } else {
         const lines = App.splitList(text);
         if (!lines.length) { out.innerHTML = '<p class="hint">No he encontrado productos en ese texto.</p>'; return; }
@@ -189,7 +189,7 @@ window.Tools = (() => {
         if (st) st.textContent = 'No he podido leer productos. Prueba con más luz, de frente y sin sombras, o escribe la lista.';
         return;
       }
-      if (ticket) App.ticket(lines, presetTarget);
+      if (ticket) App.ticket(lines, presetTarget, { raw: text });
       else App.review(lines, {
         title: 'Productos leídos',
         note: 'Revisa cada línea: corrige el texto si el OCR se ha equivocado y desmarca lo que no sea un producto.'
