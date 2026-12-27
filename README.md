@@ -71,3 +71,13 @@ Cada ticket y cada precio se guardan con su **supermercado**. En el paso 1 del t
 - **Copia de seguridad:** Ajustes muestra cuándo exportaste la última copia y, al abrir la app, avisa (como máximo una vez cada 7 días) si tienes precios o tickets y llevas más de 14 días sin exportar. Si el navegador no deja guardar, la app lo dice en vez de fallar en silencio.
 - **Habituales → ✕** ahora se puede deshacer.
 - Foco de teclado visible en todos los controles, áreas táctiles de 44 px, colores de estado como tokens y barras de progreso con `transform`.
+
+## Pantalla principal (rediseño v1.10.0)
+
+Pensada para usarla de pie y con una mano:
+
+- Abajo, en la zona del pulgar: campo para añadir (con micrófono), botón «Añadir con…» (foto, código de barras, pegar) y «+».
+- Casillas a la derecha, filas de 64 px y tipografía Atkinson Hyperlegible (incluida en `fonts/`, funciona sin conexión).
+- El precio se ve como una etiqueta amarilla; tocarla abre la comparación de precios en tiendas. Tocar el total de arriba abre el resumen de la lista.
+- El orden de la lista (por secciones o A-Z) está en el menú ⋮.
+- No cambia ninguna función ni los datos guardados.

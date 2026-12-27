@@ -3,12 +3,12 @@
    - Archivos de la app: red primero (si hay conexión siempre ves la última versión), caché si no hay.
    - Motor OCR (jsdelivr): caché al primer uso, para no volver a descargarlo.
    Sube VERSION cuando cambies archivos para forzar la actualización. */
-const VERSION = 'v1.9.0';
+const VERSION = 'v1.10.0';
 const APP_CACHE = 'listacompra-app-' + VERSION;
 const CDN_CACHE = 'listacompra-cdn-v1';
 const SHELL = [
   './', 'index.html', 'styles.css', 'data.js', 'app.js', 'tools.js',
-  'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
+  'manifest.webmanifest', 'fonts/atkinson.woff2', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-48.png'
 ];
 

@@ -300,21 +300,27 @@
   /* ------------------------------ Render de la lista ------------------------------ */
   const activeList = () => state.lists.find(l => l.id === state.activeId) || state.lists[0];
   const lineTotal = it => (it.price != null ? it.price * it.qty : null);
-  function metaText(it) {
+  function metaText(it, skipPrice) {
     const parts = [];
     if (it.unit || it.qty !== 1) parts.push(`${fmtNum(it.qty)} ${UNIT_LABEL[it.unit]}`);
-    if (it.price != null) parts.push(`${eur(it.price)}${it.unit ? '/' + UNIT_LABEL[it.unit] : ''}`);
+    if (it.price != null && !skipPrice) parts.push(`${eur(it.price)}${it.unit ? '/' + UNIT_LABEL[it.unit] : ''}`);
     if (it.note) parts.push(it.note);
     return parts.join(' · ');
   }
   const sortBar = (act, cur, opts) => `<div class="sortbar" role="group" aria-label="Ordenar"><span>Ordenar:</span>${opts.map(([v, t]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
+  const SVG_LENS = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>';
+  const SVG_CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   function itemHTML(it, showCat) {
-    const meta = metaText(it), tot = lineTotal(it);
+    const tot = lineTotal(it);
+    /* si la etiqueta ya muestra el precio y no hay cantidad ni unidad, no se repite debajo */
+    const meta = metaText(it, tot != null && !it.unit && it.qty === 1);
+    const priceBtn = tot != null
+      ? `<button class="shop-btn has-price" data-act="shop" data-id="${it.id}" aria-label="Precio ${esc(eur(tot))}. Comparar precios de ${esc(it.name)} en tiendas" title="Comparar precios en tiendas"><span class="ptag tot">${eur(tot)}</span></button>`
+      : `<button class="shop-btn" data-act="shop" data-id="${it.id}" aria-label="Buscar precio de ${esc(it.name)} en tiendas" title="Comparar precios en tiendas">${SVG_LENS}</button>`;
     return `<li class="item${it.done ? ' done' : ''}" data-id="${it.id}">
-      <label class="chk"><input type="checkbox" data-chk="${it.id}" ${it.done ? 'checked' : ''} aria-label="Marcar ${esc(it.name)}"></label>
       <button class="body" data-act="edit" data-id="${it.id}"><span class="nm">${showCat ? `<span class="ci">${(CAT_BY_ID[it.cat] || CAT_BY_ID.otros).icon}</span> ` : ''}${esc(it.name)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</button>
-      ${tot != null ? `<span class="tot">${eur(tot)}</span>` : ''}
-      <button class="shop-btn" data-act="shop" data-id="${it.id}" aria-label="Buscar precio de ${esc(it.name)} en tiendas" title="Comparar precios en tiendas">🔎</button>
+      ${priceBtn}
+      <label class="chk"><input type="checkbox" data-chk="${it.id}" ${it.done ? 'checked' : ''} aria-label="Marcar ${esc(it.name)}"></label>
     </li>`;
   }
   const byName = (a, b) => a.name.localeCompare(b.name, 'es');
@@ -328,19 +334,22 @@
     const total = state.items.reduce((s, i) => s + (lineTotal(i) || 0), 0);
     const noPrice = state.items.filter(i => i.price == null).length;
     const carro = done.reduce((s, i) => s + (lineTotal(i) || 0), 0);
-    let sum = `<b>${pend.length}</b> por comprar · <b>${done.length}</b> en el carro`;
-    if (total > 0) sum += ` · Estimado <b>${eur(total)}</b>${noPrice ? ` <span title="Productos sin precio">(${noPrice} sin precio)</span>` : ''}`;
-    if (done.length && carro > 0) sum += ` · Carro ${eur(carro)}`;
+    const tag = $('#totalTag');
     $('#listName').textContent = activeList().name;
-    $('#summary').innerHTML = state.items.length ? sum : 'Lista vacía';
+    $('#summary').innerHTML = state.items.length
+      ? `<b>${done.length}</b> de ${state.items.length} en el carro${total > 0 && noPrice ? `<small>${noPrice} sin precio</small>` : ''}`
+      : 'Lista vacía';
+    tag.hidden = !(state.items.length && total > 0 && tab === 'list');
+    tag.textContent = eur(total);
+    tag.setAttribute('aria-label', `Ver resumen de la lista: estimado ${eur(total)}`);
     $('#fill').style.setProperty('--p', state.items.length ? done.length / state.items.length : 0);
 
-    let html = state.items.length ? sortBar('sort-list', state.settings.sortList, [['cat', '🗂️ Secciones'], ['az', '🔤 A-Z']]) : '';
+    let html = '';
     const seen = new Set();
     if (state.settings.sortList === 'az' && pend.length) {
       const sub = pend.reduce((s, i) => s + (lineTotal(i) || 0), 0), closed = state.collapsed._az;
       html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-group" data-cat="_az">
-        <span>🛒</span><span>Por comprar</span><span class="n">${pend.length}</span>${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <span>Por comprar</span><span class="n">${pend.length}</span>${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">${SVG_CHEV}</span></button>
         <ul class="items">${[...pend].sort(byName).map(i => itemHTML(i, true)).join('')}</ul></section>`;
     } else for (const cid of state.catOrder) {
       const arr = pend.filter(i => i.cat === cid).sort(byName);
@@ -349,20 +358,20 @@
       const sub = arr.reduce((s, i) => s + (lineTotal(i) || 0), 0);
       const closed = state.collapsed[cid];
       html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-group" data-cat="${cid}">
-        <span>${CAT_BY_ID[cid].icon}</span><span>${esc(CAT_BY_ID[cid].name)}</span><span class="n">${arr.length}</span>
-        ${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <span>${esc(CAT_BY_ID[cid].name)}</span><span class="n">${arr.length}</span>
+        ${sub > 0 ? `<span class="sub">${eur(sub)}</span>` : '<span class="sub"></span>'}<span class="car">${SVG_CHEV}</span></button>
         <ul class="items">${arr.map(i => itemHTML(i)).join('')}</ul></section>`;
     }
     if (done.length) {
       const closed = !state.doneOpen;
       html += `<section class="group${closed ? ' closed' : ''}"><button class="group-h" data-act="toggle-done">
-        <span>🧺</span><span>En el carro</span><span class="n">${done.length}</span>${carro > 0 ? `<span class="sub">${eur(carro)}</span>` : '<span class="sub"></span>'}<span class="car">▾</span></button>
+        <span>En el carro</span><span class="n">${done.length}</span>${carro > 0 ? `<span class="sub">${eur(carro)}</span>` : '<span class="sub"></span>'}<span class="car">${SVG_CHEV}</span></button>
         <ul class="items">${done.sort(byName).map(i => itemHTML(i, state.settings.sortList === 'az')).join('')}</ul></section>
-        <div style="display:flex;gap:8px"><button class="btn small" data-act="finish" style="flex:1">✅ Terminar compra</button><button class="btn small" data-act="clear-done" style="flex:1">Quitar comprados</button></div>`;
+        <div class="done-actions"><button class="btn primary" data-act="finish">Terminar compra</button><button class="btn" data-act="clear-done">Quitar comprados</button></div>`;
     }
     if (!state.items.length) {
       html = `<div class="empty"><div class="big">🧺</div><p><b>Tu lista está vacía</b></p>
-        <p>Escribe un producto arriba, haz una foto de tu lista o ticket, escanea un código de barras, dicta por voz o pega varias líneas.</p></div>`;
+        <p>Escribe un producto abajo, haz una foto de tu lista o ticket, escanea un código de barras, dicta por voz o pega varias líneas.</p></div>`;
     }
     $('#view-list').innerHTML = html;
   }
@@ -708,9 +717,34 @@
     setTimeout(() => { const i = $('#ln-name'); if (i) { i.focus(); i.select(); } }, 60);
   }
 
+  function listStats() {
+    const pend = state.items.filter(i => !i.done), done = state.items.filter(i => i.done);
+    return {
+      pend: pend.length, done: done.length,
+      total: state.items.reduce((s, i) => s + (lineTotal(i) || 0), 0),
+      noPrice: state.items.filter(i => i.price == null).length,
+      carro: done.reduce((s, i) => s + (lineTotal(i) || 0), 0)
+    };
+  }
+  function summarySheet() {
+    const st = listStats(), row = (l, v) => `<div class="srow"><span>${l}</span><b>${v}</b></div>`;
+    openSheet('Resumen de la lista', `<div class="sum">${row('Por comprar', st.pend)}${row('En el carro', st.done)}${st.total > 0 ? row('Estimado', eur(st.total)) : ''}${st.noPrice ? row('Productos sin precio', st.noPrice) : ''}${st.done && st.carro > 0 ? row('Ya en el carro', eur(st.carro)) : ''}</div>`,
+      `<button class="btn primary" data-act="sheet-close">Cerrar</button>`);
+  }
+  const SVG = {
+    photo: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    scan: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M7.5 6v12M11 6v12M14 6v12M17.5 6v12M20 6v12"/></svg>',
+    paste: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/></svg>'
+  };
+  function moreSheet() {
+    const opt = (act, ico, t, sub) => `<button class="opt" data-act="${act}"><span class="ico">${ico}</span><span>${t}<small>${sub}</small></span></button>`;
+    openSheet('Añadir con…', `<div class="opts">${opt('photo', SVG.photo, 'Foto de la lista o del ticket', 'Lee el texto con la cámara')}${opt('scan', SVG.scan, 'Código de barras', 'Apunta al producto')}${opt('paste', SVG.paste, 'Pegar lista', 'Una línea por producto')}</div>`);
+  }
   function menuSheet() {
-    const keep = state.settings.keepAwake;
-    openSheet('Opciones', `<div class="menu-list">
+    const keep = state.settings.keepAwake, so = state.settings.sortList;
+    openSheet('Opciones', `<div class="seg-label">Ordenar la lista</div>
+      <div class="seg"><button class="${so === 'cat' ? 'on' : ''}" data-act="sort-list" data-v="cat" aria-pressed="${so === 'cat'}">Por secciones</button><button class="${so === 'az' ? 'on' : ''}" data-act="sort-list" data-v="az" aria-pressed="${so === 'az'}">De la A a la Z</button></div>
+      <div class="menu-list">
       <button class="btn" data-act="share">📤 Compartir lista</button>
       <button class="btn" data-act="copy">📋 Copiar lista como texto</button>
       <button class="btn" data-act="finish">✅ Terminar compra (guardar y vaciar el carro)</button>
@@ -1116,9 +1150,14 @@
   function showTab(t) {
     tab = t;
     ['list', 'hab', 'set'].forEach(n => { $('#view-' + n).hidden = n !== t; });
-    $$('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+    $$('.tab').forEach(b => {
+      const on = b.dataset.tab === t;
+      b.classList.toggle('on', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
     const isList = t === 'list';
-    $('#addbar').hidden = !isList; $('#tools').hidden = !isList; $('#summary').hidden = !isList; $('.bar').hidden = !isList;
+    document.body.classList.toggle('on-list', isList);
+    $('#addbar').hidden = !isList; $('#tally').hidden = !isList; $('.bar').hidden = !isList;
     if (!isList) $('#sugg').hidden = true;
     render(); window.scrollTo(0, 0);
   }
@@ -1148,7 +1187,9 @@
     add: () => { const inp = $('#addInput'); const v = inp.value.trim(); if (v) { addFromText(v); inp.value = ''; renderSugg(); } inp.focus(); },
     tab: b => showTab(b.dataset.tab),
     edit: b => editSheet(b.dataset.id),
-    'sort-list': b => { state.settings.sortList = b.dataset.v; save(); render(); },
+    'sort-list': b => { state.settings.sortList = b.dataset.v; save(); closeSheet(); render(); },
+    more: () => moreSheet(),
+    summary: () => summarySheet(),
     'hab-shop': b => habPriceSheet([b.dataset.key], 0, { saved: 0, skipped: 0, store: habStore || state.settings.defStore }),
     'hab-search': () => habPriceSheet(habVisible.filter(k => habSel.has(k)).concat([...habSel].filter(k => !habVisible.includes(k))), 0, { saved: 0, skipped: 0, store: habStore || state.settings.defStore }),
     'hab-sel-np': () => { habVisible.forEach(k => { if (!priceOf(state.history[k], habStore)) habSel.add(k); }); renderHabList(); },
