@@ -182,7 +182,7 @@ window.Tools = (() => {
       const canvas = await prepare(file);
       const labels = { 'loading tesseract core': 'Cargando motor…', 'initializing tesseract': 'Iniciando…', 'loading language traineddata': 'Descargando idioma…',
         'initializing api': 'Iniciando…', 'recognizing text': 'Leyendo texto…' };
-      const text = await recognize(canvas, (s, p) => { if (st && bar) { st.textContent = (labels[s] || 'Procesando…') + ' ' + Math.round(p * 100) + '%'; bar.style.width = Math.round(p * 100) + '%'; } });
+      const text = await recognize(canvas, (s, p) => { if (st && bar) { st.textContent = (labels[s] || 'Procesando…') + ' ' + Math.round(p * 100) + '%'; bar.style.setProperty('--p', p); } });
       const ticket = photoMode === 'ticket';
       const lines = linesFromOCR(text, ticket);
       if (!lines.length) {

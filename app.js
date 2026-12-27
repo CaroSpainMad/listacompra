@@ -21,7 +21,7 @@
   const DEF_STORE = 'Ahorramás';
   function freshState() {
     return {
-      v: 3, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [], tickets: [], stores: [DEF_STORE],
+      v: 3, lists: [{ id: 'l1', name: 'Mi lista', items: [] }], activeId: 'l1', items: [], history: {}, barcodes: {}, purchases: [], tickets: [], stores: [DEF_STORE], alias: {}, lastBackup: 0, backupNag: 0,
       catOrder: CATS.map(c => c.id), collapsed: {}, doneOpen: true,
       settings: { theme: 'auto', keepAwake: false, sortList: 'cat', sortHab: 'freq', defStore: DEF_STORE, stores: ['google', 'mercadona', 'carrefour', 'dia', 'alcampo', 'ahorramas'] }
     };
@@ -69,6 +69,13 @@
     out.purchases.forEach(p => { if (!p.store) p.store = DEF_STORE; addS(p.store); });
     out.tickets.forEach(t => { if (!t.store) t.store = DEF_STORE; addS(t.store); });
     out.settings.defStore = sn(out.settings.defStore) || out.stores[0];
+    // equivalencias «cómo se llama en el ticket de cada súper» → habitual
+    out.alias = {};
+    Object.entries(s.alias && typeof s.alias === 'object' ? s.alias : {}).forEach(([st, o]) => {
+      const name = sn(st); if (!name || !o || typeof o !== 'object') return;
+      Object.entries(o).forEach(([lk, v]) => { if (v && typeof v.k === 'string') (out.alias[name] = out.alias[name] || {})[lk] = { k: v.k, t: String(v.t || lk).slice(0, 60) }; });
+    });
+    out.lastBackup = Number(s.lastBackup) || 0; out.backupNag = Number(s.backupNag) || 0;
     out.collapsed = s.collapsed && typeof s.collapsed === 'object' ? s.collapsed : {};
     out.catOrder = (Array.isArray(s.catOrder) ? s.catOrder : []).filter(c => CAT_BY_ID[c]);
     CATS.forEach(c => { if (!out.catOrder.includes(c.id)) out.catOrder.push(c.id); });
@@ -80,7 +87,13 @@
   /* state.items es siempre la lista abierta; al guardar se copia dentro de su lista */
   function syncActive() { const l = state.lists.find(x => x.id === state.activeId); if (l) l.items = state.items; }
   function serialize() { syncActive(); const { items, ...rest } = state; return rest; }
-  const saveNow = () => { try { localStorage.setItem(KEY, JSON.stringify(serialize())); } catch (_) { /* almacenamiento bloqueado o lleno */ } };
+  let saveWarned = false;
+  const saveNow = () => {
+    try { localStorage.setItem(KEY, JSON.stringify(serialize())); saveWarned = false; }
+    catch (_) {   // almacenamiento bloqueado o lleno: avisar una vez, no en silencio
+      if (!saveWarned) { saveWarned = true; toast('⚠️ No se ha podido guardar en este dispositivo. Exporta una copia en Ajustes.', null, null, 9000); }
+    }
+  };
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 120); };
   addEventListener('pagehide', saveNow);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
@@ -222,6 +235,20 @@
     return null;
   }
 
+  /* Equivalencias por supermercado: «LECHE ENTERA HACENDADO» de Mercadona = tu habitual «Leche entera» */
+  function aliasFor(store, lk) {
+    const st = state.stores.find(x => x.toLowerCase() === String(store || '').toLowerCase());
+    return st && state.alias[st] ? state.alias[st][lk] || null : null;
+  }
+  function learnAlias(store, lk, text, key) {
+    const o = state.alias[store] = state.alias[store] || {};
+    delete o[lk]; o[lk] = { k: key, t: String(text).slice(0, 60) };
+    const ks = Object.keys(o); if (ks.length > 500) delete o[ks[0]];
+  }
+  function forgetAlias(store, lk) { if (state.alias[store]) { delete state.alias[store][lk]; if (!Object.keys(state.alias[store]).length) delete state.alias[store]; } }
+  function moveAliasTarget(from, to) { Object.values(state.alias).forEach(o => Object.values(o).forEach(v => { if (v.k === from) v.k = to; })); }
+  const countAlias = st => Object.keys(state.alias[st] || {}).length;
+
   /* ------------------------------ Alta de productos ------------------------------ */
   function addItem(p) {
     const name = cleanName(p.name || '');
@@ -306,7 +333,7 @@
     if (done.length && carro > 0) sum += ` · Carro ${eur(carro)}`;
     $('#listName').textContent = activeList().name;
     $('#summary').innerHTML = state.items.length ? sum : 'Lista vacía';
-    $('#fill').style.width = state.items.length ? (100 * done.length / state.items.length) + '%' : '0%';
+    $('#fill').style.setProperty('--p', state.items.length ? done.length / state.items.length : 0);
 
     let html = state.items.length ? sortBar('sort-list', state.settings.sortList, [['cat', '🗂️ Secciones'], ['az', '🔤 A-Z']]) : '';
     const seen = new Set();
@@ -410,7 +437,7 @@
     const key = keys[idx], h = state.history[key], many = keys.length > 1, last = idx === keys.length - 1;
     const cur = priceOf(h, stats.store) || { price: null, unit: h.unit || '' };
     openSheet(many ? `🔎 Precios · ${idx + 1} de ${keys.length}` : `🔎 ${h.name}`, `
-      ${many ? `<div class="bar" style="margin:0 0 10px"><i style="width:${100 * idx / keys.length}%"></i></div><p><b style="font-size:1.1rem">${esc(h.name)}</b></p>` : ''}
+      ${many ? `<div class="bar" style="margin:0 0 10px"><i style="--p:${idx / keys.length}"></i></div><p><b style="font-size:1.1rem">${esc(h.name)}</b></p>` : ''}
       ${priceHint({ name: h.name })}${storeLinks(h.name)}
       <label class="f"><span>Supermercado del precio</span><select id="q-store">${storeOptions(stats.store)}</select></label>
       <div class="row2">
@@ -451,6 +478,8 @@
     const min = same.length > 1 ? Math.min(...same.map(n => sp[n].price)) : null;
     const table = names.length ? `<div class="sp"><b>🏷️ Precios por supermercado</b>${names.sort((a, b) => sp[a].price - sp[b].price).map(n =>
       `<div class="line"><div class="grow">${esc(n)}</div><span>${eur(sp[n].price)}${sp[n].unit ? '/' + UNIT_LABEL[sp[n].unit] : ''}</span>${min != null && sp[n].price === min && same.includes(n) ? '<span title="El más barato">✅</span>' : ''}</div>`).join('')}</div>` : '';
+    const als = []; Object.keys(state.alias).forEach(st => Object.entries(state.alias[st]).forEach(([lk, v]) => { if (v.k === key) als.push({ st, lk, t: v.t }); }));
+    const aliasBox = als.length ? `<div class="sp"><b>🔗 Se reconoce en tickets como</b>${als.map(a => `<div class="line"><div class="grow">${esc(a.t)}<br><small>${esc(a.st)}</small></div><button class="pill-btn" data-act="alias-del" data-s="${esc(a.st)}" data-lk="${esc(a.lk)}" data-key="${esc(key)}" aria-label="Olvidar esta equivalencia">✕</button></div>`).join('')}</div>` : '';
     openSheet('Editar habitual', `
       <label class="f"><span>Nombre</span><input id="he-name" value="${esc(h.name)}" autocomplete="off"></label>
       <label class="f"><span>Supermercado del precio</span><select id="he-store">${storeOptions(store)}</select></label>
@@ -458,7 +487,7 @@
         <label class="f"><span>Precio (€)</span><input id="he-price" type="number" inputmode="decimal" step="0.01" min="0" value="${sp[store] ? sp[store].price : ''}"></label>
         <label class="f"><span>Por</span><select id="he-unit">${unitOptions(sp[store] ? sp[store].unit || '' : h.unit || '')}</select></label>
       </div>
-      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${table}${hist}`,
+      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${table}${aliasBox}${hist}`,
       `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="he-ok">Guardar</button>`);
     $('#he-store').onchange = e => { store = e.target.value; const c = (h.sp || {})[store]; $('#he-price').value = c ? c.price : ''; $('#he-unit').value = c ? c.unit || '' : (h.unit || ''); };
     $('#he-ok').onclick = () => {
@@ -480,6 +509,7 @@
           setMain(ex);
         } else state.history[nk] = h;
         delete state.history[key];
+        moveAliasTarget(key, nk);
       }
       let upd = 0;
       if (price != null && main) state.items.forEach(i => { if (normKey(i.name) === nk && (i.unit || '') === unit) { i.price = price; upd++; } });
@@ -518,11 +548,13 @@
     });
     state.purchases.forEach(p => { if (p.store === old) p.store = nu; });
     state.tickets.forEach(t => { if (t.store === old) t.store = nu; });
+    if (state.alias[old]) { state.alias[nu] = state.alias[old]; delete state.alias[old]; }
     if (habStore === old) habStore = nu;
   }
   function deleteStore(n) {
     state.stores = state.stores.filter(x => x !== n);
     Object.values(state.history).forEach(h => { if (h.sp) delete h.sp[n]; h.prices = (h.prices || []).filter(p => p.s !== n); setMain(h); });
+    delete state.alias[n];
     if (habStore === n) habStore = '';
   }
   function storeNameSheet(title, current, onSave) {
@@ -541,7 +573,7 @@
       : ios ? '<p>En iPhone/iPad: botón Compartir → “Añadir a pantalla de inicio”.</p>'
       : '<p>Desde el menú del navegador (⋮) → “Instalar aplicación” o “Añadir a pantalla de inicio”.</p>';
     const stores = STORES.map(st => `<label class="switch"><input type="checkbox" data-store="${st.id}" ${s.stores.includes(st.id) ? 'checked' : ''}> ${esc(st.name)}</label>`).join('');
-    const supers = state.stores.map((n, i) => `<div class="line"><div class="grow">${esc(n)}${n === s.defStore ? ' <span class="badge">principal</span>' : ''}</div>
+    const supers = state.stores.map((n, i) => `<div class="line"><div class="grow">${esc(n)}${n === s.defStore ? ' <span class="badge">principal</span>' : ''}${countAlias(n) ? `<br><small>${countAlias(n)} equivalencia${countAlias(n) === 1 ? '' : 's'} de tickets</small>` : ''}</div>
       ${n === s.defStore ? '' : `<button class="pill-btn" data-act="store-def" data-i="${i}" aria-label="Hacer principal ${esc(n)}">Principal</button>`}
       <button class="pill-btn" data-act="store-rename" data-i="${i}" aria-label="Renombrar ${esc(n)}">✎</button>
       <button class="pill-btn" data-act="store-del" data-i="${i}" aria-label="Borrar ${esc(n)}">✕</button></div>`).join('');
@@ -560,6 +592,7 @@
       <div class="card"><h3>📝 Lista inicial</h3><p>Tu lista de partida (${SEED_LIST.length} productos). Añade solo los que no estén ya en la lista que tienes abierta.</p><button class="btn" data-act="seed">Añadir lista inicial</button></div>
       <div class="card"><h3>💾 Copia de seguridad</h3>
         <p>Tus datos viven solo en este dispositivo. Exporta un archivo para guardarlos o pasarlos a otro móvil.</p>
+        <p class="hint">Última copia: <b>${agoTxt(state.lastBackup)}</b>.</p>
         <div class="row2"><button class="btn" data-act="export">⬇️ Exportar</button><button class="btn" data-act="import">⬆️ Importar</button></div></div>
       <div class="card"><h3>🗑️ Datos</h3><div class="row2"><button class="btn danger" data-act="wipe-prices">Borrar precios guardados</button><button class="btn danger" data-act="wipe-all">Borrar todo</button></div></div>
       <div class="card"><h3>ℹ️ Cómo funciona</h3>
@@ -833,7 +866,10 @@
     const rowName = r => parseEntry(r.text).name || '';
 
     function rematch(r) {
-      const name = rowName(r), m = matchLine(name, known);
+      const name = rowName(r); let m = matchLine(name, known);
+      const al = aliasFor(store, normKey(name)), ac = al && known.get(al.k);
+      r.aliasKey = null;
+      if (ac) { m = { key: ac.key, conf: 'ok', why: `Recordado de tus tickets de ${store}: «${ac.name}»`, cands: [ac, ...m.cands.filter(c => c.key !== ac.key)] }; r.aliasKey = ac.key; }
       r.cands = m.cands;
       if (m.conf !== 'ok' && (NOISE.test(name) || (r.price == null && CHAINS.some(c => c[1].test(name))))) { r.assign = 'skip'; r.conf0 = 'skip'; r.why0 = 'Parece una línea de cabecera o total: se ignora'; }
       else { r.assign = m.key || 'new'; r.conf0 = m.conf; r.why0 = m.why; }
@@ -873,7 +909,7 @@
       const ev = evalRow(r), opts = [...(r.cands || [])];
       if (r.assign !== 'new' && r.assign !== 'skip' && !opts.some(c => c.key === r.assign) && known.get(r.assign)) opts.unshift(known.get(r.assign));
       const selOpts = opts.map(c => `<option value="${esc(c.key)}"${c.key === r.assign ? ' selected' : ''}>${esc(c.name)}${c.price != null ? ' · ' + eur(c.price) : ''}</option>`).join('')
-        + `<option value="new"${r.assign === 'new' ? ' selected' : ''}>➕ Artículo nuevo</option><option value="skip"${r.assign === 'skip' ? ' selected' : ''}>🚫 Ignorar esta línea</option>`;
+        + `<option value="__pick__">🔍 Otro producto mío…</option><option value="new"${r.assign === 'new' ? ' selected' : ''}>➕ Artículo nuevo</option><option value="skip"${r.assign === 'skip' ? ' selected' : ''}>🚫 Ignorar esta línea</option>`;
       return `<div class="rv s-${ev.conf}${r.inc && ev.conf !== 'skip' ? '' : ' off'}" data-i="${i}">
         <div class="rv-top"><input type="checkbox" class="rv-inc" ${r.inc && ev.conf !== 'skip' ? 'checked' : ''} ${ev.conf === 'skip' ? 'disabled' : ''} aria-label="Actualizar habituales con esta línea">
           <span class="dot" title="${ev.conf}">${DOT[ev.conf]}</span><input type="text" class="rv-text" value="${esc(r.text)}" aria-label="Línea del ticket"></div>
@@ -881,13 +917,20 @@
         <div class="rv-bot t3"><select class="rv-assign" aria-label="Producto al que corresponde">${selOpts}</select>
           <input type="number" class="rv-qty" step="any" min="0" inputmode="decimal" placeholder="uds" value="${r.qty ?? ''}" aria-label="Unidades o kilos comprados (vacío = automático)" title="Unidades o kilos comprados">
           <input type="number" class="rv-price" step="0.01" min="0" inputmode="decimal" placeholder="€" value="${r.price ?? ''}" aria-label="Precio de la línea"></div>
+        ${r.picking ? `<div class="rv-bot" style="grid-template-columns:1fr"><input type="text" class="rv-pick" list="tk-known" placeholder="Escribe y elige tu producto" autocomplete="off" aria-label="Buscar entre tus productos"></div><p class="rv-why">Se recordará que en ${esc(store)} «${esc(rowName(r))}» es ese producto.</p>` : ''}
         ${ev.conf === 'maybe' || ev.conf === 'none' ? `<details class="rv-shop"${shopOpen.has(i) ? ' open' : ''} data-i="${i}"><summary>🔎 Buscar precio en tiendas</summary>${storeLinks(rowName(r))}</details>` : ''}
         ${r.assign === 'new' ? `<div class="rv-bot" style="grid-template-columns:1fr"><select class="rv-cat" aria-label="Sección">${catOptions(r.cat)}</select></div>` : ''}</div>`;
     };
+    let painting = false;   // quitar un campo con foco dispara «change/blur»: evita repintar dentro de un repintado
     function paint() {
+      if (painting) return; painting = true;
+      try { paintNow(); } finally { painting = false; }
+    }
+    function paintNow() {
       const cnt = { ok: 0, maybe: 0, none: 0 }, upd = rows.filter(r => { const e = evalRow(r); if (e.conf !== 'skip') cnt[e.conf]++; return r.inc && e.conf !== 'skip'; }).length;
       const box = $('#tk-rows'), sc = box.closest('.sheet-b') || box.parentElement, top = sc ? sc.scrollTop : 0;
       box.innerHTML = rows.map(rowHTML).join('');
+      $('#tk-known').innerHTML = [...known.values()].slice(0, 800).map(c => `<option value="${esc(c.name)}"></option>`).join('');
       if (sc) sc.scrollTop = top;
       $('#tk-sum').innerHTML = `<div class="sumbar"><span>🟢 ${cnt.ok}</span><span>🟠 ${cnt.maybe}</span><span>🔴 ${cnt.none}</span><span class="mut">seguros · dudosos · sin reconocer</span></div>`
         + (cnt.none ? `<button class="btn small" data-tk="reds" style="margin-top:8px">➕ Añadir los 🔴 como artículos nuevos</button>` : '');
@@ -906,7 +949,7 @@
       <details class="legend"><summary>¿Qué significan los colores?</summary>
         <p>🟢 <b>Seguro</b>: es un producto que ya tienes.</p><p>🟠 <b>Dudoso</b>: confírmalo o elige el correcto en el desplegable.</p>
         <p>🔴 <b>No lo reconozco</b>: no se guarda salvo que lo marques como artículo nuevo.</p><p>La casilla ✔ decide qué líneas actualizan tus habituales; el precio se puede corregir.</p></details>
-      <div id="tk-sum"></div><div id="tk-rows"></div>
+      <div id="tk-sum"></div><div id="tk-rows"></div><datalist id="tk-known"></datalist>
       <label class="switch" id="tk-check-box" style="margin-top:10px"><input type="checkbox" id="tk-check" checked> ✅ Después, comprobar si falta algo de «Comparar con»</label>`;
     openSheet('Ticket · paso 1 de 2', body, `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="tk-ok">Seguir</button>`);
     reknow(); paint();
@@ -926,7 +969,13 @@
       const r = rows[+d.dataset.i], t = e.target;
       if (t.classList.contains('rv-inc')) { r.inc = t.checked; r.incTouched = true; }
       else if (t.classList.contains('rv-text')) { r.text = t.value; if (!r.userSet) rematch(r); }
-      else if (t.classList.contains('rv-assign')) { r.assign = t.value; r.userSet = true; if (!r.incTouched) r.inc = t.value !== 'skip'; }
+      else if (t.classList.contains('rv-assign') && t.value === '__pick__') { r.picking = true; paint(); const pi = $(`#tk-rows .rv[data-i="${d.dataset.i}"] .rv-pick`); if (pi) pi.focus(); return; }
+      else if (t.classList.contains('rv-pick')) {
+        const c = [...known.values()].find(x => normKey(x.name) === normKey(t.value));
+        if (!c) { toast('No encuentro ese producto entre los tuyos: elígelo de la lista que aparece al escribir'); return; }
+        r.assign = c.key; r.userSet = true; r.picking = false; r.cands = [c, ...(r.cands || []).filter(x => x.key !== c.key)]; if (!r.incTouched) r.inc = true;
+      }
+      else if (t.classList.contains('rv-assign')) { r.assign = t.value; r.userSet = true; r.picking = false; if (!r.incTouched) r.inc = t.value !== 'skip'; }
       else if (t.classList.contains('rv-qty')) { r.qty = t.value !== '' && parseFloat(t.value) > 0 ? parseFloat(t.value) : null; }
       else if (t.classList.contains('rv-price')) { r.price = t.value !== '' && !isNaN(t.value) ? round2(parseFloat(t.value)) : null; }
       else if (t.classList.contains('rv-cat')) { r.cat = t.value; }
@@ -937,6 +986,7 @@
       const stName = addStore(store) || state.settings.defStore;
       const lines = rows.filter(r => r.assign !== 'skip' && rowName(r)).map(r => ({ name: rowName(r), price: r.price, key: r.assign === 'new' ? normKey(rowName(r)) : r.assign }));
       let priced = 0, created = 0;
+      rows.forEach(r => { if (r.userSet && r.aliasKey && r.assign !== r.aliasKey) forgetAlias(stName, normKey(rowName(r))); });
       rows.filter(r => r.inc && r.assign !== 'skip' && rowName(r)).forEach(r => {
         const name = rowName(r);
         let h, c = null;
@@ -951,6 +1001,7 @@
           if (!h.name) h.name = c.name;
         }
         h.last = Date.now();
+        if (c && normKey(name) !== c.key) learnAlias(stName, normKey(name), name, c.key);
         const it = c && pool.find(i => normKey(i.name) === c.key), lc = lineCalc(r);
         if (!lc.unit && r.qty > 0) { if (r.qty === 1 && lc.parsed > 1) h.noSplit = true; else if (r.qty > 1) delete h.noSplit; }
         if (lc.pu != null) { const main = recordPrice(h, lc.pu, lc.unit, stName); priced++; if (main && it && (it.unit || '') === lc.unit) it.price = lc.pu; }
@@ -1035,7 +1086,17 @@
     a.href = URL.createObjectURL(blob); a.download = `listacompra-${todayISO()}.json`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    state.lastBackup = Date.now(); save(); if (tab === 'set') renderSettings();
     toast('Copia exportada');
+  }
+  const agoTxt = t => { if (!t) return 'todavía no has exportado ninguna'; const d = Math.floor((Date.now() - t) / 864e5); return d <= 0 ? 'hoy' : d === 1 ? 'ayer' : `hace ${d} días`; };
+  /* Aviso suave al abrir: solo si hay datos que valen la pena y hace tiempo que no se exporta */
+  function backupNag() {
+    const worth = state.purchases.length || state.tickets.length || Object.values(state.history).some(h => h.price != null);
+    const now = Date.now(), DAY = 864e5;
+    if (!worth || (state.lastBackup && now - state.lastBackup < 14 * DAY) || (state.backupNag && now - state.backupNag < 7 * DAY)) return;
+    state.backupNag = now; save();
+    toast(state.lastBackup ? `💾 Hace ${Math.floor((now - state.lastBackup) / DAY)} días que no exportas una copia` : '💾 Aún no has exportado ninguna copia de tus precios', 'Exportar', exportData, 10000);
   }
   $('#fileImport').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = '';
@@ -1046,7 +1107,7 @@
       if (!(j.data || j.items)) throw new Error('formato');
       const ok = await confirmSheet('Importar copia', `Se reemplazarán los datos actuales por la copia (${data.items.length} productos, ${Object.keys(data.history).length} habituales).`, 'Importar');
       if (!ok) return;
-      state = data; save(); applyTheme(); render(); toast('Copia importada');
+      state = data; state.lastBackup = Date.now(); save(); applyTheme(); render(); toast('Copia importada');
     } catch (_) { toast('Ese archivo no es una copia válida'); }
   });
 
@@ -1125,7 +1186,12 @@
     'keep-awake': () => { state.settings.keepAwake = !state.settings.keepAwake; save(); applyWake(); closeSheet(); toast(state.settings.keepAwake ? 'La pantalla no se apagará' : 'Pantalla normal'); },
     'hab-add': b => { const h = state.history[b.dataset.key]; if (!h) return; const r = addItem({ name: h.name, cat: h.cat || undefined, price: h.price, unit: h.unit }); if (r && r.merged) toast('Ya estaba en la lista'); },
     'hab-edit': b => habSheet(b.dataset.key, habStore),
-    'hab-del': b => { delete state.history[b.dataset.key]; save(); render(); },
+    'hab-del': b => {
+      const k = b.dataset.key, h = state.history[k]; if (!h) return;
+      habSel.delete(k);
+      undoable(`«${h.name}» quitado de habituales`, () => { delete state.history[k]; Object.keys(state.alias).forEach(st => Object.keys(state.alias[st]).forEach(lk => { if (state.alias[st][lk].k === k) forgetAlias(st, lk); })); });
+    },
+    'alias-del': b => { forgetAlias(b.dataset.s, b.dataset.lk); save(); habSheet(b.dataset.key); toast('Equivalencia olvidada'); },
     'ticket-view': b => ticketViewSheet(b.dataset.id),
     'ticket-del': async b => {
       const id = b.dataset.id;
@@ -1260,5 +1326,5 @@
 
   applyTheme(); applyWake();
   if (firstRun) { seedInitial(); activeList().name = 'Lista inicial'; render(); saveNow(); }
-  render(); handleLaunch();
+  render(); handleLaunch(); backupNag();
 })();

@@ -65,3 +65,9 @@ Cada ticket y cada precio se guardan con su **supermercado**. En el paso 1 del t
 - El supermercado **principal** (Ajustes → 🏪 Mis supermercados, por defecto Ahorramás) es el que fija el precio con el que la lista estima el total; si un producto no tiene precio ahí, se usa el último apuntado.
 - Habituales: filtro por supermercado (también para la búsqueda masiva de precios), ficha con la tabla «Precios por supermercado» (✅ el más barato) y los tickets subidos quedan en «📄 Tickets subidos», con su detalle.
 - Datos: `state.stores` (nombres), `settings.defStore` (principal), `history[...].sp[supermercado] = {price, unit, last}` y `state.tickets`. No confundir con `settings.stores`, que son los atajos 🔎 de búsqueda web.
+
+## Equivalencias, copia de seguridad y accesibilidad
+- **Equivalencias por supermercado:** si en un ticket enlazas una línea con uno de tus productos (también con «🔍 Otro producto mío…»), la app recuerda que en ese supermercado esa línea es ese producto, y la próxima vez la reconoce sola (🟢 «Recordado…»). Se ven y se olvidan desde la ficha del habitual; corregirla en un ticket también la olvida. Datos: `state.alias[supermercado][línea] = {k, t}`.
+- **Copia de seguridad:** Ajustes muestra cuándo exportaste la última copia y, al abrir la app, avisa (como máximo una vez cada 7 días) si tienes precios o tickets y llevas más de 14 días sin exportar. Si el navegador no deja guardar, la app lo dice en vez de fallar en silencio.
+- **Habituales → ✕** ahora se puede deshacer.
+- Foco de teclado visible en todos los controles, áreas táctiles de 44 px, colores de estado como tokens y barras de progreso con `transform`.
