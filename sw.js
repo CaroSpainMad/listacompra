@@ -1,9 +1,10 @@
 'use strict';
 /* Service worker: la app funciona sin conexión.
-   - Archivos de la app: red primero (si hay conexión siempre ves la última versión), caché si no hay.
+   - Archivos de la app: red primero y SIEMPRE revalidando con el servidor (cache: 'no-cache'), para no mezclar
+     archivos nuevos con copias viejas del navegador; caché si no hay conexión.
    - Motor OCR (jsdelivr): caché al primer uso, para no volver a descargarlo.
    Sube VERSION cuando cambies archivos para forzar la actualización. */
-const VERSION = 'v1.10.0';
+const VERSION = 'v1.10.1';
 const APP_CACHE = 'listacompra-app-' + VERSION;
 const CDN_CACHE = 'listacompra-cdn-v1';
 const SHELL = [
@@ -13,7 +14,11 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(APP_CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(APP_CACHE)
+      .then(c => Promise.all(SHELL.map(u => fetch(u, { cache: 'reload' }).then(r => { if (!r.ok) throw new Error(u); return c.put(u, r); }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', e => {
@@ -51,7 +56,7 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const cache = await caches.open(APP_CACHE);
     try {
-      const res = await Promise.race([fetch(req), timeout(4000)]);
+      const res = await Promise.race([fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }), timeout(4000)]);
       if (res && res.ok) cache.put(req, res.clone());
       return res;
     } catch (_) {

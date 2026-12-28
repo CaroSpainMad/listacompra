@@ -307,8 +307,10 @@
     if (it.note) parts.push(it.note);
     return parts.join(' · ');
   }
-  const sortBar = (act, cur, opts) => `<div class="sortbar" role="group" aria-label="Ordenar"><span>Ordenar:</span>${opts.map(([v, t]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
+  const sortBar = (act, cur, opts) => `<div class="sortbar" role="group" aria-label="Ordenar">${opts.map(([v, t]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
   const SVG_LENS = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>';
+  const SVG_PLUS = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+  const SVG_OK = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
   const SVG_CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   function itemHTML(it, showCat) {
     const tot = lineTotal(it);
@@ -417,23 +419,23 @@
     const noPrice = habVisible.filter(k => !priceOf(state.history[k], habStore)).length;
     if (habStore && !state.stores.includes(habStore)) habStore = '';
     $('#habSort').innerHTML = (state.stores.length > 1 ? `<label class="f hst"><span>🏪 Supermercado</span><select id="habStore"><option value="">Todos (precio de ${esc(state.settings.defStore)} o el último)</option>${storeOptions(habStore)}</select></label>` : '')
-      + sortBar('sort-hab', mode, [['freq', '⭐ Usados'], ['az', '🔤 A-Z'], ['cat', '🗂️ Secciones']])
+      + sortBar('sort-hab', mode, [['freq', 'Más usados'], ['az', 'A-Z'], ['cat', 'Secciones']])
       + `<div class="selbar"><label class="sel-all"><input type="checkbox" id="habAll" ${allSel ? 'checked' : ''} aria-label="Seleccionar todos los productos visibles"> Todos (${habVisible.length})</label>
         <button class="pill-btn" data-act="hab-sel-np" ${noPrice ? '' : 'disabled'}>Sin precio${habStore ? ' en ' + esc(habStore) : ''} (${noPrice})</button>
         ${nSel ? '<button class="pill-btn" data-act="hab-sel-clear">Quitar selección</button>' : ''}
-        <button class="btn small primary" data-act="hab-search" ${nSel ? '' : 'disabled'}>🔎 Buscar precios${nSel ? ` (${nSel})` : ''}</button></div>`;
+        <button class="btn small primary btn-ic" data-act="hab-search" ${nSel ? '' : 'disabled'}>${SVG_LENS}Buscar precios${nSel ? ` (${nSel})` : ''}</button></div>`;
     const allBox = $('#habAll'); if (allBox) allBox.indeterminate = nSel > 0 && !allSel;
     let lastCat = null;
     const rows = list.map(([k, h]) => {
       const cat = CAT_BY_ID[catOf(h)] || CAT_BY_ID.otros;
       const on = pending.has(k), pr = priceOf(h, habStore), nst = Object.keys(h.sp || {}).length;
       const head = mode === 'cat' && cat.id !== lastCat ? (lastCat = cat.id, `<h4 class="cat-h"><label><input type="checkbox" data-selcat="${cat.id}" ${(habCatKeys[cat.id] || []).every(x => habSel.has(x)) ? 'checked' : ''} aria-label="Seleccionar toda la sección ${esc(cat.name)}"> ${cat.icon} ${esc(cat.name)}</label></h4>`) : '';
-      return `${head}<div class="line"><label class="hsel"><input type="checkbox" data-sel="${esc(k)}" ${habSel.has(k) ? 'checked' : ''} aria-label="Seleccionar ${esc(h.name)}"></label>${mode === 'cat' ? '' : `<span>${cat.icon}</span>`}<button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}">${esc(h.name)}<br><small>${h.count}× ${pr ? '· ' + eur(pr.price) + (pr.unit ? '/' + UNIT_LABEL[pr.unit] : '') + (!habStore && state.stores.length > 1 ? ' · ' + esc(pr.store) : '') : '· sin precio' + (habStore ? ' en ' + esc(habStore) : '')}${!habStore && nst > 1 ? ' · 🏷️ ' + nst + ' tiendas' : ''} · ✎ editar</small></button>
-        <button class="pill-btn" data-act="hab-shop" data-key="${esc(k)}" aria-label="Buscar precio de ${esc(h.name)} en tiendas" title="Buscar precio">🔎</button>
-        <button class="pill-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="Añadir ${esc(h.name)}">${on ? '✓' : '＋'}</button>
-        <button class="pill-btn" data-act="hab-del" data-key="${esc(k)}" aria-label="Olvidar ${esc(h.name)}">✕</button></div>`;
+      const price = pr ? `<b>${eur(pr.price)}</b>${pr.unit ? '/' + UNIT_LABEL[pr.unit] : ''}` : `Sin precio${habStore ? ' en ' + esc(habStore) : ''}`;
+      const extra = [`${h.count}×`, !habStore && pr && state.stores.length > 1 ? esc(pr.store) : '', !habStore && nst > 1 ? nst + ' tiendas' : ''].filter(Boolean).join(' · ');
+      return `${head}<div class="line"><label class="hsel"><input type="checkbox" data-sel="${esc(k)}" ${habSel.has(k) ? 'checked' : ''} aria-label="Seleccionar ${esc(h.name)}"></label><button class="body-btn grow" data-act="hab-edit" data-key="${esc(k)}" aria-label="Editar ${esc(h.name)}"><span class="nm">${esc(h.name)}</span><span class="meta">${price} · ${extra}</span></button>
+        <button class="add-btn" data-act="hab-add" data-key="${esc(k)}" ${on ? 'disabled' : ''} aria-label="${on ? esc(h.name) + ' ya está en la lista' : 'Añadir ' + esc(h.name) + ' a la lista'}"><span>${on ? SVG_OK : SVG_PLUS}</span></button></div>`;
     }).join('');
-    $('#habList').innerHTML = `<div class="card"><h3>⭐ Productos habituales</h3>${rows || '<p>Aquí irán apareciendo los productos que añadas. Toca ＋ para volver a ponerlos en la lista.</p>'}</div>`;
+    $('#habList').innerHTML = rows ? `<div class="hab-list">${rows}</div>` : '<div class="card"><p>Aquí irán apareciendo los productos que añadas. Toca + para volver a ponerlos en la lista.</p></div>';
   }
   /* Búsqueda de precios de habituales: uno solo o una cola con varios («Guardar y siguiente») */
   function habPriceSheet(keys, idx = 0, stats = { saved: 0, skipped: 0, store: habStore || state.settings.defStore }) {
@@ -496,7 +498,8 @@
         <label class="f"><span>Precio (€)</span><input id="he-price" type="number" inputmode="decimal" step="0.01" min="0" value="${sp[store] ? sp[store].price : ''}"></label>
         <label class="f"><span>Por</span><select id="he-unit">${unitOptions(sp[store] ? sp[store].unit || '' : h.unit || '')}</select></label>
       </div>
-      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>${table}${aliasBox}${hist}`,
+      <label class="f"><span>Sección</span><select id="he-cat">${catOptions(h.cat || classify(h.name))}</select></label>
+      <div class="he-actions"><button class="btn btn-ic" data-act="hab-shop" data-key="${esc(key)}">${SVG_LENS}Buscar precio en tiendas</button><button class="btn danger" data-act="hab-del" data-key="${esc(key)}">Olvidar este producto</button></div>${table}${aliasBox}${hist}`,
       `<button class="btn" data-act="sheet-close">Cancelar</button><button class="btn primary" id="he-ok">Guardar</button>`);
     $('#he-store').onchange = e => { store = e.target.value; const c = (h.sp || {})[store]; $('#he-price').value = c ? c.price : ''; $('#he-unit').value = c ? c.unit || '' : (h.unit || ''); };
     $('#he-ok').onclick = () => {
@@ -1229,7 +1232,7 @@
     'hab-edit': b => habSheet(b.dataset.key, habStore),
     'hab-del': b => {
       const k = b.dataset.key, h = state.history[k]; if (!h) return;
-      habSel.delete(k);
+      habSel.delete(k); closeSheet();
       undoable(`«${h.name}» quitado de habituales`, () => { delete state.history[k]; Object.keys(state.alias).forEach(st => Object.keys(state.alias[st]).forEach(lk => { if (state.alias[st][lk].k === k) forgetAlias(st, lk); })); });
     },
     'alias-del': b => { forgetAlias(b.dataset.s, b.dataset.lk); save(); habSheet(b.dataset.key); toast('Equivalencia olvidada'); },

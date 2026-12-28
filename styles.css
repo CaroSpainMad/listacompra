@@ -86,7 +86,7 @@ h1 { margin: 0; min-width: 0; flex: 1; }
 
 /* ---------- Listas ---------- */
 main { max-width: 720px; margin: 0 auto; padding: 0 0 24px; }
-#view-hab, #view-set { padding: 12px 12px 0; }
+#view-hab, #view-set { padding: 8px 12px 0; }
 .group { margin-bottom: 4px; }
 .group-h {
   width: 100%; display: flex; align-items: baseline; gap: 8px; text-align: left; min-height: 48px;
@@ -251,9 +251,9 @@ details.prices summary { cursor: pointer; font-weight: 600; }
 .rv-shop summary { cursor: pointer; color: var(--accent); }
 
 /* Orden de lista y habituales */
-.sortbar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 4px 2px 10px; font-size: .82rem; color: var(--mute); }
-.sortbar button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 12px; min-height: 44px; font: inherit; cursor: pointer; }
-.sortbar button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.sortbar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 0 8px; }
+.sortbar button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 12px; padding: 0 8px; min-height: 44px; font: inherit; font-size: .95rem; cursor: pointer; }
+.sortbar button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 800; }
 .cat-h { margin: 14px 0 2px; font-size: .85rem; color: var(--mute); text-transform: none; }
 .item .ci { font-size: .95rem; }
 
@@ -293,3 +293,24 @@ input:focus-visible, label:focus-within > input:focus-visible, a:focus-visible {
 .seg-label { font-size: .9rem; color: var(--mute); margin: 4px 0 2px; }
 .seg button { min-height: 48px; }
 .sheet-in > .sheet-b:last-child { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+
+/* Habituales compacto: una fila por producto, ancho completo */
+.search { margin-bottom: 8px; }
+.selbar { margin: 0 0 8px; gap: 6px 8px; }
+.btn-ic { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.btn-ic svg { width: 18px; height: 18px; }
+.hab-list { margin: 0 -12px; background: var(--card); border-block: 1px solid var(--line); }
+.hab-list .line { gap: 0; padding: 0; min-height: 64px; border-top: 1px solid var(--line); }
+.hab-list .line:first-child { border-top: 0; }
+.hab-list .body-btn { align-self: stretch; padding: 8px 8px 8px 0; min-height: 64px; display: flex; flex-direction: column; justify-content: center; border: 0; background: transparent; text-align: left; }
+.hab-list .nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 1.0625rem; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.hab-list .meta { display: block; font-size: .875rem; color: var(--mute); margin-top: 2px; }
+.hab-list .meta b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.add-btn { flex: none; width: 64px; height: 64px; border: 0; background: transparent; display: grid; place-items: center; color: var(--accent); }
+.add-btn span { width: 44px; height: 44px; border-radius: 14px; background: var(--accent-soft); display: grid; place-items: center; }
+.add-btn:disabled { color: var(--mute); }
+.add-btn:disabled span { background: transparent; }
+.he-actions { display: grid; gap: 8px; margin: 4px 0 8px; }
+.he-actions .btn { min-height: 48px; }
+.hab-list .cat-h { margin: 0; padding: 14px 16px 6px; background: var(--bg); font-weight: 800; font-size: .95rem; color: var(--ink); }
+.hab-list .cat-h label { min-height: 32px; }

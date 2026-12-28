@@ -81,3 +81,8 @@ Pensada para usarla de pie y con una mano:
 - El precio se ve como una etiqueta amarilla; tocarla abre la comparación de precios en tiendas. Tocar el total de arriba abre el resumen de la lista.
 - El orden de la lista (por secciones o A-Z) está en el menú ⋮.
 - No cambia ninguna función ni los datos guardados.
+
+## Habituales compacto y actualización (v1.10.1)
+
+- Cada habitual ocupa una fila: casilla, nombre (máximo 2 líneas), precio y veces comprado, y un botón + para añadirlo a la lista. «Buscar precio en tiendas» y «Olvidar este producto» están dentro de la hoja que se abre al tocar el producto (el olvidar se puede deshacer).
+- El service worker revalida siempre con el servidor, para no mezclar archivos nuevos con copias viejas del navegador.
